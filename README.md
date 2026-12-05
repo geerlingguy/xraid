@@ -9,7 +9,18 @@ Management is limited to safe settings: identify light and read prefetch. Array 
 ## Setup
 
 1. Connect at least one controller's Ethernet port to your network. One IP reaches both controllers.
-2. Download the binary for your platform from the [latest release](https://github.com/geerlingguy/xraid/releases) (or build it, below).
+2. Download the binary for your platform from the [latest release](https://github.com/geerlingguy/xraid/releases) (or build it, below), and make it executable:
+
+   ```
+   chmod +x xraid-darwin-arm64
+   ```
+
+   On macOS, builds aren't signed or notarized, so a browser download is blocked until you remove the quarantine attribute:
+
+   ```
+   xattr -d com.apple.quarantine xraid-darwin-arm64
+   ```
+
 3. Run it with the controller's IP:
 
 ```
