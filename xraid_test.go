@@ -1,0 +1,64 @@
+package main
+
+import (
+	"bytes"
+	"reflect"
+	"testing"
+	"time"
+)
+
+func TestObfuscate(t *testing.T) {
+	// Values produced by RAID Admin 1.5.1 for the factory passwords.
+	for pw, want := range map[string]string{"public": "fkyaaa1i", "private": "fkuRc6V1MA=="} {
+		if got := obfuscate(pw); got != want {
+			t.Errorf("obfuscate(%q) = %q, want %q", pw, got, want)
+		}
+	}
+}
+
+func TestPlistRoundTrip(t *testing.T) {
+	when := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	in := map[string]any{
+		"s": "a & b", "i": 42, "t": true, "f": false, "d": when, "b": []byte{1, 2, 3},
+		"a":     []any{"x", 1},
+		"empty": map[string]any{},
+	}
+	out, err := decodePlist(bytes.NewReader(encodePlist(in)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"s": "a & b", "i": int64(42), "t": true, "f": false, "d": when, "b": []byte{1, 2, 3},
+		"a":     []any{"x", int64(1)},
+		"empty": map[string]any{},
+	}
+	if !reflect.DeepEqual(out, want) {
+		t.Errorf("round trip:\n got %#v\nwant %#v", out, want)
+	}
+}
+
+func TestOrderedDict(t *testing.T) {
+	got := string(encodePlist(orderedDict{{"method", "/x"}, {"inputs", map[string]any{}}}))
+	want := "<dict>\n\t<key>method</key>\n\t<string>/x</string>\n\t<key>inputs</key>\n\t<dict/>\n</dict>\n"
+	if !bytes.Contains([]byte(got), []byte(want)) {
+		t.Errorf("got:\n%s", got)
+	}
+}
+
+func TestParseEvent(t *testing.T) {
+	ev, ok := parseEvent("2026-08-02 21:35:10,412,3,1,Write cache disabled, battery low", Top)
+	if !ok || ev.Seq != 412 || ev.Priority != 3 || ev.Message != "Write cache disabled, battery low" {
+		t.Errorf("got %+v, %v", ev, ok)
+	}
+	if _, ok := parseEvent("garbage", Top); ok {
+		t.Error("parsed garbage")
+	}
+}
+
+func TestNativeSlot(t *testing.T) {
+	for in, want := range map[int64]int64{0: 0, 1: 1, 7: 7, 8: 1, 14: 7, 15: 0} {
+		if got := nativeSlot(in); got != want {
+			t.Errorf("nativeSlot(%d) = %d, want %d", in, got, want)
+		}
+	}
+}

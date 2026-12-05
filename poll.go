@@ -1,0 +1,273 @@
+package main
+
+import (
+	"fmt"
+	"sort"
+	"time"
+)
+
+type Snapshot struct {
+	Time        time.Time
+	Name        string
+	Version     string
+	Serial      string
+	Uptime      int64
+	IP          string
+	AmbientC    int64
+	KeyLock     string
+	PowerSupply [2]string
+	Controllers [2]*Controller
+	Errors      []string
+}
+
+type Controller struct {
+	Target          string
+	Firmware        string
+	Model           string
+	Serial          string
+	MemoryMB        int64
+	WriteCache      bool
+	Prefetch        int64 // stripes
+	CacheHit        int64
+	CPUTempC        int64
+	State           string
+	ServiceID       string
+	FCLink          string
+	FCSpeed         string
+	FCTopology      string
+	WWPN            string
+	LinkFails       int64
+	CRCErrors       int64
+	BatteryPct      int64
+	BatteryCharging bool
+	BatteryPresent  bool
+	BlowerRPM       int64
+	Monitor         map[string]string
+	Arrays          []Array
+	Slots           [8]*Slot // index 1-7
+}
+
+type Array struct {
+	ID        int64
+	Level     string
+	Status    string
+	SizeGB    float64
+	Members   []int64
+	Operation string
+	Progress  int64
+}
+
+type Slot struct {
+	ID        int64
+	Model     string
+	Firmware  string
+	SizeGB    float64
+	BadBlocks int64
+	Remapped  int64
+	Online    bool
+	Member    bool
+	Rebuild   bool
+	Smart     string
+}
+
+func sectorsToGB(s int64) float64 { return float64(s) * 512 / 1e9 }
+
+// Poll gathers everything for one dashboard refresh.
+func Poll(c *Client) *Snapshot {
+	s := &Snapshot{Time: time.Now(), AmbientC: -1}
+	fail := func(what string, err error) {
+		if err != nil {
+			s.Errors = append(s.Errors, fmt.Sprintf("%s: %v", what, err))
+		}
+	}
+
+	props, err := c.Properties("", "syPN", "syNm", "syVs", "sySN", "syUT", "laIP")
+	if err != nil {
+		// Without the basics (usually a bad password), skip the rest.
+		fail("properties", err)
+		return s
+	}
+	s.Name = fmt.Sprint(firstOf(props, "syPN", "syNm"))
+	s.Version = fmt.Sprint(firstOf(props, "syVs"))
+	s.Serial = fmt.Sprint(firstOf(props, "sySN"))
+	s.IP = fmt.Sprint(firstOf(props, "laIP"))
+	if u, ok := props["syUT"].(int64); ok {
+		s.Uptime = u
+	}
+
+	if t, err := c.Temperature(Top, "ambient"); err == nil {
+		s.AmbientC = t
+	} else {
+		fail("ambient temperature", err)
+	}
+
+	if d, err := c.Device(Top, "keylock", 0); err == nil {
+		s.KeyLock = str(d, "state")
+	} else {
+		fail("keylock", err)
+	}
+	for i := 1; i <= 2; i++ {
+		if d, err := c.Device(Top, "power-supply", i); err == nil {
+			s.PowerSupply[i-1] = str(d, "state")
+		} else {
+			fail(fmt.Sprintf("power supply %d", i), err)
+		}
+	}
+
+	for i, target := range []string{Top, Bottom} {
+		s.Controllers[i] = pollController(c, target, fail)
+	}
+	return s
+}
+
+func pollController(c *Client, target string, fail func(string, error)) *Controller {
+	rc := &Controller{Target: target, Monitor: map[string]string{}, CPUTempC: -1}
+	label := func(what string) string { return target + " " + what }
+
+	if p, err := c.Page(target, 0); err == nil {
+		rc.Firmware = str(p, "firmware-version")
+		rc.Model = str(p, "model-name")
+		rc.Serial = str(p, "serial-number")
+		rc.MemoryMB = num(p, "memory-size")
+		rc.WriteCache = truthy(p, "write-buffer-enabled")
+		if e := num(p, "prefetch-size"); e >= 0 {
+			rc.Prefetch = 1 << e
+		}
+		rc.CacheHit = num(p, "cache-hit-ratio")
+		rc.WWPN = str(p, "fibre-channel-mac-address")
+		rc.LinkFails = num(p, "link-failure-count")
+		rc.CRCErrors = num(p, "invalid-crc-count")
+		if hi := list(p["host-interfaces"]); len(hi) > 0 {
+			h, _ := hi[0].(map[string]any)
+			rc.FCSpeed = str(h, "actual-speed")
+			rc.FCTopology = str(h, "actual-topology")
+		}
+	} else {
+		fail(label("page 0"), err)
+	}
+
+	if p, err := c.Page(target, 1); err == nil {
+		rc.CPUTempC = num(p, "cpu-temperature")
+		for _, a := range list(p["arrays"]) {
+			rc.Arrays = append(rc.Arrays, parseArray(a))
+		}
+		for _, sl := range list(p["slots"]) {
+			m, _ := sl.(map[string]any)
+			id := nativeSlot(num(m, "id"))
+			if id == 0 {
+				continue
+			}
+			st := dict(m, "status")
+			slot := rc.slot(id)
+			slot.Online = truthy(st, "online")
+			slot.Member = truthy(st, "array-member")
+			slot.Rebuild = truthy(st, "rebuilding")
+		}
+	} else {
+		fail(label("page 1"), err)
+	}
+
+	if p, err := c.Page(target, 16); err == nil {
+		for _, sl := range list(p["slots"]) {
+			m, _ := sl.(map[string]any)
+			id := nativeSlot(num(m, "id"))
+			if id == 0 {
+				continue
+			}
+			slot := rc.slot(id)
+			slot.Model = str(m, "disk-vendor-id")
+			slot.Firmware = str(m, "disk-firmware-version")
+			slot.SizeGB = sectorsToGB(num(m, "disk-sector-capacity"))
+			slot.BadBlocks = num(m, "disk-bad-block-count")
+			slot.Remapped = num(m, "disk-remap-count")
+		}
+	} else {
+		fail(label("page 16"), err)
+	}
+
+	if st, err := c.SystemStatus(target); err == nil {
+		r := dict(st, "raid-controller")
+		rc.FCLink = str(r, "fibre-link-state")
+		rc.State = str(r, "state")
+		rc.ServiceID = str(dict(st, "enclosure"), "service-id")
+		for k, v := range dict(st, "monitor") {
+			rc.Monitor[k] = fmt.Sprint(v)
+		}
+		for _, sm := range list(st["smart"]) {
+			m, _ := sm.(map[string]any)
+			id := nativeSlot(num(m, "drive-id"))
+			if id != 0 && rc.Slots[id] != nil {
+				rc.Slots[id].Smart = str(m, "state")
+			}
+		}
+	} else {
+		fail(label("system status"), err)
+	}
+
+	if d, err := c.Device(target, "battery", 0); err == nil {
+		rc.BatteryPresent = truthy(d, "present")
+		rc.BatteryCharging = truthy(d, "charging")
+		rc.BatteryPct = num(d, "charge-percentage")
+	} else {
+		fail(label("battery"), err)
+	}
+	if d, err := c.Device(target, "blower", 0); err == nil {
+		rc.BlowerRPM = num(d, "rpm")
+	} else {
+		fail(label("blower"), err)
+	}
+	return rc
+}
+
+func (rc *Controller) slot(id int64) *Slot {
+	if rc.Slots[id] == nil {
+		rc.Slots[id] = &Slot{ID: id}
+	}
+	return rc.Slots[id]
+}
+
+func parseArray(v any) Array {
+	m, _ := v.(map[string]any)
+	a := Array{
+		ID:       num(m, "id"),
+		Level:    str(m, "raid-level"),
+		Status:   str(m, "raid-status"),
+		SizeGB:   sectorsToGB(num(m, "sector-capacity")),
+		Progress: -1,
+	}
+	for _, mem := range list(m["members"]) {
+		mm, _ := mem.(map[string]any)
+		if id := nativeSlot(num(mm, "slot-id")); id != 0 {
+			a.Members = append(a.Members, id)
+		}
+	}
+	sort.Slice(a.Members, func(i, j int) bool { return a.Members[i] < a.Members[j] })
+	prog := dict(m, "progress")
+	for _, op := range []string{"initialize", "add-member", "verify", "expand", "background-read-write"} {
+		if p := num(prog, op); p >= 0 && p <= 100 {
+			a.Operation, a.Progress = op, p
+			break
+		}
+	}
+	return a
+}
+
+func firstOf(m map[string]any, keys ...string) any {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// nativeSlot maps a slot ID to 1-7 within its controller (0 if invalid).
+func nativeSlot(id int64) int64 {
+	if id > 7 && id <= 14 {
+		id -= 7
+	}
+	if id < 1 || id > 7 {
+		return 0
+	}
+	return id
+}

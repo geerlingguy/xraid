@@ -1,0 +1,66 @@
+# xraid
+
+Terminal dashboard for Apple's Xserve RAID, talking to the controllers over their management Ethernet port. A modern stand-in for RAID Admin's monitoring side, as a single binary for Linux and macOS.
+
+It shows, for both controllers: firmware, cache, write cache, prefetch, CPU temperature, Fibre Channel link/speed/topology/WWPN and error counters, cache battery, blower, arrays (level, status, size, rebuild/verify progress), and every drive slot (model, firmware, size, bad/remapped blocks, SMART). Plus power supplies, ambient temperature, drive lock, and the event log.
+
+Management is limited to safe settings: identify light and read prefetch. Array creation/deletion and firmware updates are left to Apple's RAID Admin.
+
+## Setup
+
+1. Connect at least one controller's Ethernet port to your network. One IP reaches both controllers.
+2. Download the binary for your platform from the release (or `go build`).
+3. Run it with the controller's IP:
+
+```
+./xraid 192.168.0.111
+```
+
+Defaults are the factory monitoring login (`guest` / `public`). To enable the management keys:
+
+```
+./xraid -admin-password private 192.168.0.111
+```
+
+## Usage
+
+```
+xraid [flags] <controller-ip>
+
+  -user string            monitoring user (default "guest")
+  -password string        password for -user (default "public")
+  -admin-password string  management password; enables i and p keys
+  -interval duration      refresh interval (default 10s)
+  -once                   print status once and exit
+  -json                   print status as JSON once and exit
+  -events                 print the event log once and exit
+  -no-color               disable colors (also honors NO_COLOR)
+```
+
+`-once`, `-json`, and `-events` exit non-zero if anything failed, so they work in scripts and monitoring.
+
+Keys: `q` quit, `r` refresh, `l` event log, `i` toggle identify light, `p` cycle prefetch (1 → 8 → 128 stripes, both controllers).
+
+## Builds
+
+```
+make
+```
+
+Builds Linux (amd64, arm64, armv6 for any Raspberry Pi) and macOS (arm64, amd64; macOS 11+). No dependencies outside Go's standard library.
+
+On Mac OS X 10.6/10.7, use Apple's RAID Admin 1.5.1, which runs there natively. Its jar also runs on modern Java (tested on 21), including a hidden CLI: `java -jar RAID_Admin.jar -a <ip> -c top -u guest -p public -x off get system-status`.
+
+## Testing
+
+`testdata/mock.py` is a fake controller:
+
+```
+python3 testdata/mock.py 8080 &
+./xraid -once 127.0.0.1:8080
+go test ./...
+```
+
+## Protocol
+
+See [PROTOCOL.md](PROTOCOL.md). It was worked out by reading the decompiled RAID Admin 1.5.1 jar; this project contains no Apple code.
