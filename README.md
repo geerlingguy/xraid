@@ -9,7 +9,7 @@ Management is limited to safe settings: identify light and read prefetch. Array 
 ## Setup
 
 1. Connect at least one controller's Ethernet port to your network. One IP reaches both controllers.
-2. Download the binary for your platform from the release (or `go build`).
+2. Download the binary for your platform from the [latest release](https://github.com/geerlingguy/xraid/releases) (or build it, below).
 3. Run it with the controller's IP:
 
 ```
@@ -47,7 +47,9 @@ Keys: `q` quit, `r` refresh, `l` event log, `i` toggle identify light, `p` cycle
 make
 ```
 
-Builds Linux (amd64, arm64, armv6 for any Raspberry Pi) and macOS (arm64, amd64; macOS 11+). No dependencies outside Go's standard library.
+Runs the tests, then builds Linux (amd64, arm64, armv6 for any Raspberry Pi) and macOS (arm64, amd64; macOS 11+) into `dist/`. No dependencies outside Go's standard library.
+
+CI does the same on every push and pull request (binaries are attached to each run as an artifact). Pushing a tag like `v0.1.0` publishes a release with the binaries.
 
 On Mac OS X 10.6/10.7, use Apple's RAID Admin 1.5.1, which runs there natively. Its jar also runs on modern Java (tested on 21), including a hidden CLI: `java -jar RAID_Admin.jar -a <ip> -c top -u guest -p public -x off get system-status`.
 
