@@ -302,3 +302,9 @@ func (c *Client) MakeAvailable(target string, drive int64) error {
 	_, err := c.perform(target, "/raid/delete-broken-raid-member", map[string]any{"drive-id": int(drive)})
 	return err
 }
+
+// ResetMonitor clears a controller's error status and silences its alarm, like RAID Admin's Clear Error Status.
+func (c *Client) ResetMonitor(target string) error {
+	_, err := c.perform(target, "/system/monitor-reset", nil)
+	return err
+}

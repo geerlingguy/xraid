@@ -24,6 +24,7 @@ func main() {
 	jsonOut := flag.Bool("json", false, "print status as JSON once and exit")
 	events := flag.Bool("events", false, "print the event log once and exit")
 	dump := flag.Bool("dump", false, "print raw controller responses to stderr")
+	clearAlarm := flag.Bool("clear-alarm", false, "silence the alarm and clear error status, then exit")
 	noColor := flag.Bool("no-color", false, "disable colors")
 	showVersion := flag.Bool("version", false, "print version")
 	flag.Usage = func() {
@@ -54,6 +55,18 @@ func main() {
 	c := NewClient(addr, *user, *password)
 
 	switch {
+	case *clearAlarm:
+		cl := c
+		if *adminPassword != "" {
+			cl = NewClient(addr, "admin", *adminPassword)
+		}
+		for _, t := range []string{Top, Bottom} {
+			if err := cl.ResetMonitor(t); err != nil {
+				fmt.Fprintln(os.Stderr, "clear alarm:", err)
+				os.Exit(1)
+			}
+		}
+		fmt.Println("Alarm cleared.")
 	case *jsonOut:
 		s := Poll(c)
 		enc := json.NewEncoder(os.Stdout)
@@ -145,7 +158,7 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 		go func() { results <- Poll(c) }()
 	}
 
-	ui := &tui{admin: admin}
+	ui := &tui{admin: admin, mon: c}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	clock := time.NewTicker(time.Second)
@@ -155,7 +168,7 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 	var evErr error
 	rows, cols := termSize()
 	showLog := false
-	help := "q quit  r refresh  l log  h help"
+	help := "q quit  r refresh  l log  h help  c silence"
 	if admin != nil {
 		help += "  i identify  p prefetch  a arrays"
 	}
@@ -237,6 +250,10 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 				if showLog {
 					evs, evErr = allEvents(c)
 				}
+			case 'c':
+				if !ui.busy {
+					ui.clearAlarm()
+				}
 			case 'h', '?':
 				showLog = false
 				ui.helpMenu()
@@ -253,6 +270,7 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 // tui holds interactive state shared by the menus and actions.
 type tui struct {
 	admin      *Client
+	mon        *Client
 	snap       *Snapshot
 	menu       *menu
 	notice     string
@@ -372,6 +390,25 @@ func (t *tui) menuKey(k byte) {
 	}
 }
 
+// clearAlarm resets both controllers' error status, which silences the alarm.
+func (t *tui) clearAlarm() {
+	cl := t.admin
+	if cl == nil {
+		cl = t.mon
+	}
+	t.act("Clearing alarm…", func() result {
+		for _, target := range []string{Top, Bottom} {
+			if err := cl.ResetMonitor(target); err != nil {
+				if e, ok := err.(*ACPError); ok && t.admin == nil && (e.Status == -16 || e.Status == -27 || e.Status == -28) {
+					return result{notice: amber("Clearing the alarm needs -admin-password.")}
+				}
+				return failed("Clear alarm", err)
+			}
+		}
+		return result{notice: green("Alarm cleared. It sounds again if the error comes back.")}
+	})
+}
+
 func (t *tui) toggleIdentify() {
 	on := t.snap.Controllers[0].ServiceID != "on"
 	word := map[bool]string{true: "on", false: "off"}[on]
@@ -424,6 +461,7 @@ func (t *tui) helpMenu() {
 		bold("Keys"),
 		key("r", "refresh now (it also refreshes on its own every -interval)"),
 		key("l", "event log from both controllers; press l again to return"),
+		key("c", "silence the alarm and clear error status on both controllers"),
 		key("h ?", "this help"),
 		key("q", "quit"),
 		"",

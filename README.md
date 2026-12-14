@@ -46,12 +46,13 @@ xraid [flags] <controller-ip>
   -json                   print status as JSON once and exit
   -events                 print the event log once and exit
   -dump                   print raw controller responses to stderr (for bug reports)
+  -clear-alarm            silence the alarm and clear error status, then exit
   -no-color               disable colors (also honors NO_COLOR)
 ```
 
 `-once`, `-json`, and `-events` exit non-zero if anything failed, so they work in scripts and monitoring.
 
-Keys: `h` or `?` help, `q` quit, `r` refresh, `l` event log, `i` toggle identify light, `p` set read prefetch (a menu explains the 1, 8 and 128 stripe options; applies to both controllers), `a` arrays and drives.
+Keys: `h` or `?` help, `q` quit, `r` refresh, `l` event log, `c` silence the alarm (clears error status on both controllers), `i` toggle identify light, `p` set read prefetch (a menu explains the 1, 8 and 128 stripe options; applies to both controllers), `a` arrays and drives.
 
 The `a` menu lists each array and any orphaned drives. For an array it offers verify parity (read-only, stoppable), rebuild parity, and expand with spare drives. Anything that writes to drives asks you to type `yes` first.
 
