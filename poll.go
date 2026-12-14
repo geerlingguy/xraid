@@ -29,7 +29,7 @@ type Controller struct {
 	WriteCache      bool
 	Prefetch        int64 // stripes
 	CacheHit        int64
-	CPUTempC        int64
+	AmbientC        int64
 	State           string
 	ServiceID       string
 	FCLink          string
@@ -41,6 +41,7 @@ type Controller struct {
 	BatteryPct      int64
 	BatteryCharging bool
 	BatteryPresent  bool
+	BatteryFailed   bool
 	BlowerRPM       int64
 	Monitor         map[string]string
 	Arrays          []Array
@@ -117,11 +118,14 @@ func Poll(c *Client) *Snapshot {
 	for i, target := range []string{Top, Bottom} {
 		s.Controllers[i] = pollController(c, target, fail)
 	}
+	if s.Serial == "" && s.Controllers[0] != nil {
+		s.Serial = s.Controllers[0].Serial
+	}
 	return s
 }
 
 func pollController(c *Client, target string, fail func(string, error)) *Controller {
-	rc := &Controller{Target: target, Monitor: map[string]string{}, CPUTempC: -1}
+	rc := &Controller{Target: target, Monitor: map[string]string{}, AmbientC: -1}
 	label := func(what string) string { return target + " " + what }
 
 	if p, err := c.Page(target, 0); err == nil {
@@ -147,7 +151,6 @@ func pollController(c *Client, target string, fail func(string, error)) *Control
 	}
 
 	if p, err := c.Page(target, 1); err == nil {
-		rc.CPUTempC = num(p, "cpu-temperature")
 		for _, a := range list(p["arrays"]) {
 			rc.Arrays = append(rc.Arrays, parseArray(a))
 		}
@@ -208,8 +211,15 @@ func pollController(c *Client, target string, fail func(string, error)) *Control
 		rc.BatteryPresent = truthy(d, "present")
 		rc.BatteryCharging = truthy(d, "charging")
 		rc.BatteryPct = num(d, "charge-percentage")
+		// A failed battery reports junk percentages; the monitor flag is authoritative.
+		rc.BatteryFailed = rc.Monitor["battery"] == "bad" || rc.BatteryPct < 0 || rc.BatteryPct > 100
 	} else {
 		fail(label("battery"), err)
+	}
+	if t, err := c.Temperature(target, "ambient"); err == nil {
+		rc.AmbientC = t
+	} else {
+		fail(label("ambient temperature"), err)
 	}
 	if d, err := c.Device(target, "blower", 0); err == nil {
 		rc.BlowerRPM = num(d, "rpm")

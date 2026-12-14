@@ -2,7 +2,7 @@
 
 Terminal dashboard for Apple's Xserve RAID, talking to the controllers over their management Ethernet port. A modern stand-in for RAID Admin's monitoring side, as a single binary for Linux and macOS.
 
-It shows, for both controllers: firmware, cache, write cache, prefetch, CPU temperature, Fibre Channel link/speed/topology/WWPN and error counters, cache battery, blower, arrays (level, status, size, rebuild/verify progress), and every drive slot (model, firmware, size, bad/remapped blocks, SMART). Plus power supplies, ambient temperature, drive lock, and the event log.
+It shows, for both controllers: firmware, serial, ambient temperature, cache, write cache, prefetch, Fibre Channel link/speed/topology/WWPN and error counters, cache battery, blower, arrays (level, status, size, rebuild/verify progress), and every drive bay (model, firmware, size, remapped blocks, SMART). Plus power supplies, drive lock, identify light, and the event log.
 
 Management is limited to safe settings: identify light and read prefetch. Array creation/deletion and firmware updates are left to Apple's RAID Admin.
 
@@ -45,12 +45,15 @@ xraid [flags] <controller-ip>
   -once                   print status once and exit
   -json                   print status as JSON once and exit
   -events                 print the event log once and exit
+  -dump                   print raw controller responses to stderr (for bug reports)
   -no-color               disable colors (also honors NO_COLOR)
 ```
 
 `-once`, `-json`, and `-events` exit non-zero if anything failed, so they work in scripts and monitoring.
 
-Keys: `q` quit, `r` refresh, `l` event log, `i` toggle identify light, `p` cycle prefetch (1 → 8 → 128 stripes, both controllers).
+Keys: `q` quit, `r` refresh, `l` event log, `i` toggle identify light, `p` set read prefetch (a menu explains the 1, 8 and 128 stripe options; applies to both controllers).
+
+The dashboard shows a front-panel view of all 14 drive bays (green online, amber spare/rebuilding, red fault, grey empty), with the upper and lower controllers side by side on terminals 118+ columns wide and stacked otherwise.
 
 ## Builds
 

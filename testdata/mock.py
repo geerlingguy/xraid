@@ -1,5 +1,5 @@
 """Fake Xserve RAID controller for testing xraid: python3 testdata/mock.py [port]. Logs requests to requests.log."""
-import base64, http.server, plistlib, sys, datetime
+import base64, http.server, os, plistlib, sys, time
 
 KEY = [91, 111, 175, 93, 157, 91, 14, 19, 81, 242, 218, 29, 231, 232, 214, 115]
 
@@ -12,9 +12,10 @@ state = {"service": "off", "prefetch": {"top": 3, "bottom": 3}}
 
 def slots_page16(ctrl):
     n = 5
-    return [{"id": i, "disk-vendor-id": "Maxtor 7Y250P0", "disk-firmware-version": "YAR41BW0",
+    remaps = {"top": [8192, 256, 10752, 256, 1024], "bottom": [0] * 5}[ctrl]
+    return [{"id": i, "disk-vendor-id": "Hitachi HDT722525DLAT8", "disk-firmware-version": "V48BJ91A",
              "disk-sector-capacity": 490234752, "disk-bad-block-count": 0,
-             "disk-remap-count": 2 if (ctrl == "bottom" and i == 3) else 0} for i in range(1, n + 1)]
+             "disk-remap-count": remaps[i - 1]} for i in range(1, n + 1)]
 
 def page(ctrl, pid):
     if pid == 0:
@@ -54,6 +55,8 @@ class H(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        # MOCK_DELAY simulates the real controller's slow responses.
+        time.sleep(float(os.environ.get("MOCK_DELAY", 0)))
         n = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(n)
         hdrs = [(k, v) for k, v in self.headers.items()]
@@ -84,8 +87,8 @@ class H(http.server.BaseHTTPRequestHandler):
             p = req["get-device-properties"]
             name = p["name"]
             out = {"keylock": {"state": "unlocked"},
-                   "power-supply": {"id": p.get("id", 1), "state": "okay" if p.get("id") == 1 else "failed"},
-                   "battery": {"present": True, "charging": ctrl == "top", "charge-percentage": 12 if ctrl == "top" else 100},
+                   "power-supply": {"id": p.get("id", 1), "state": "okay"},
+                   "battery": {"present": True, "charging": ctrl == "top", "charge-percentage": 63 if ctrl == "top" else 57452},
                    "blower": {"present": True, "rpm": 3150}}.get(name, {})
             return self.reply({"get-device-properties": out})
         if self.path == "/cgi-bin/acp-action" and "led" in req:
@@ -97,11 +100,10 @@ class H(http.server.BaseHTTPRequestHandler):
             r = req["requests"][0]
             m = r["method"]
             if m == "/system/get-system-status":
-                out = {"status": {"raid-controller": {"fibre-link-state": "up", "state": "on"},
+                out = {"status": {"raid-controller": {"fibre-link-state": "down", "state": "on"},
                                   "enclosure": {"xsync-state": "master" if ctrl == "top" else "companion",
                                                 "service-id": state["service"]},
-                                  "monitor": {"emu-temperature": "ok", "battery": "bad" if ctrl == "top" else "ok",
-                                              "power-supply": "bad"},
+                                  "monitor": {"emu-temperature": "ok", "battery": "bad" if ctrl == "bottom" else "ok"},
                                   "smart": [{"drive-id": i, "state": "drive-tested-ok", "status": 0} for i in range(1, 6)],
                                   "ups": {"battery-in-use": False, "battery-is-low": False, "line-power-is-down": False}}}
             elif m == "/system/get-event-log":
