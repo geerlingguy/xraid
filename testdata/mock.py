@@ -1,5 +1,5 @@
 """Fake Xserve RAID controller for testing xraid: python3 testdata/mock.py [port]. Logs requests to requests.log."""
-import base64, http.server, os, plistlib, sys, time
+import base64, datetime, http.server, os, plistlib, sys, time
 
 KEY = [91, 111, 175, 93, 157, 91, 14, 19, 81, 242, 218, 29, 231, 232, 214, 115]
 
@@ -120,8 +120,9 @@ class H(http.server.BaseHTTPRequestHandler):
                                   "smart": [{"drive-id": i, "state": "drive-tested-ok", "status": 0} for i in range(1, 6)],
                                   "ups": {"battery-in-use": False, "battery-is-low": False, "line-power-is-down": False}}}
             elif m == "/system/get-event-log":
-                out = {"entries": [f"2026-12-04 21:5{i}:00,{i},{3 if i == 2 else 6},1,Sample {ctrl} event {i}"
-                                   for i in range(3)]}
+                since = r["inputs"].get("date")
+                state["log_requests"].append((ctrl, since))
+                out = {"entries": [e for t, e in EVENTS[ctrl] if since is None or t >= since]}
             elif m in ("/raid/array/verify-check-data", "/raid/array/expand", "/raid/delete-broken-raid-member"):
                 if user != "admin":
                     return self.reply({"responses": [{"method": m, "status": -16}]})
@@ -144,6 +145,25 @@ class H(http.server.BaseHTTPRequestHandler):
                 out = {}
             return self.reply({"responses": [{"method": m, "status": 0, "outputs": out}]})
         return self.reply({"status": -400})
+
+def _events():
+    # Upper bay 3: recent read errors. Upper bay 1: an error 3 days ago (outside the window).
+    # Lower bay 9 (drive 2): errors, then replaced, so they no longer count.
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
+    err = "Reported An Error. COMMAND:0x25 ERROR:0x40 STATUS:0x51 LBA:0xD80"
+    spec = {"top": [(72 * 60, 1, err), (30, 3, err), (25, 3, err), (20, 3, err), (10, 0, "RAID Set 1 Verify Started")],
+            "bottom": [(120, 2, err), (110, 2, "Failed"), (100, 2, "Removed"), (90, 2, "Inserted"), (80, 2, "Online")]}
+    out = {}
+    for ctrl, rows in spec.items():
+        out[ctrl] = []
+        for seq, (mins, disk, msg) in enumerate(rows):
+            t = now - datetime.timedelta(minutes=mins)
+            text = msg if disk == 0 else f"Disk {disk} {msg}"
+            out[ctrl].append((t, f"{t:%Y-%m-%d %H:%M:%S},{seq},3,1,{text}"))
+    return out
+
+EVENTS = _events()
+state["log_requests"] = []
 
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 80
 http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()

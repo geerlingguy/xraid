@@ -73,3 +73,27 @@ func TestWrap(t *testing.T) {
 		t.Errorf("colored line was wrapped: %q", got)
 	}
 }
+
+func TestMarkErrors(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	ev := func(ago time.Duration, msg string) Event { return Event{Time: now.Add(-ago), Message: msg} }
+	ec := &EventLogCache{events: map[string][]Event{Top: {
+		ev(72*time.Hour, "Disk 1 Reported An Error. COMMAND:0x25"), // outside the window
+		ev(3*time.Hour, "Disk 2 Failed To Respond. Retrying."),
+		ev(2*time.Hour, "Disk 2 Removed"),
+		ev(time.Hour, "Disk 2 Inserted"), // replaced: earlier errors don't count
+		ev(time.Hour, "Disk 3 Reported An Error. COMMAND:0x25"),
+		ev(time.Minute, "Disk 3 Reported An Error. COMMAND:0x25"),
+		ev(time.Minute, "Disk 4 Block Reassigned"), // not serious
+	}}}
+	rc := &Controller{Target: Top}
+	for id := int64(1); id <= 4; id++ {
+		rc.Slots[id] = &Slot{ID: id, Model: "x"}
+	}
+	ec.markErrors(rc, now)
+	for id, want := range map[int64]int{1: 0, 2: 0, 3: 2, 4: 0} {
+		if got := rc.Slots[id].Errors; got != want {
+			t.Errorf("slot %d errors = %d, want %d", id, got, want)
+		}
+	}
+}

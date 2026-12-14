@@ -141,6 +141,10 @@ YYYY-MM-DD HH:MM:SS,<sequence>,<priority>,<type>,<message>
 
 Timestamps are GMT.
 
+`date` (a plist date) asks for entries from that time onward. RAID Admin polls incrementally by passing the time of the last entry it already has, per controller.
+
+Disk messages start with `Disk <id>`, where `id` is the controller's own slot (1–7). The serious ones: `Reported An Error. COMMAND:0x.. ERROR:0x.. STATUS:0x.. LBA:..` (ATA error registers; `ERROR:0x40` is an uncorrectable read), `Failed To Respond…`, `Failed To Recover After Reset…`, `SMART Failure`, `Temperature Problem Occurred`, and `Failed`. Others include `Inserted`, `Removed`, `Online`, `Offline`, `Block Reassigned`, and `Slow Read Detected`. The controller keeps a drive "online" through read errors, so xraid counts these messages to flag failing drives.
+
 ## Writing (management, user `admin`)
 
 All `perform` methods unless noted.

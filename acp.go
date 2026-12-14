@@ -213,7 +213,16 @@ func (c *Client) Temperature(target, sensor string) (int64, error) {
 }
 
 func (c *Client) EventLog(target string) ([]Event, error) {
-	out, err := c.perform(target, "/system/get-event-log", nil)
+	return c.EventLogSince(target, time.Time{})
+}
+
+// EventLogSince returns entries from since onward (all of them if since is zero), like RAID Admin's incremental fetch.
+func (c *Client) EventLogSince(target string, since time.Time) ([]Event, error) {
+	var in map[string]any
+	if !since.IsZero() {
+		in = map[string]any{"date": since}
+	}
+	out, err := c.perform(target, "/system/get-event-log", in)
 	if err != nil {
 		return nil, err
 	}
@@ -248,6 +257,8 @@ func (c *Client) SetPrefetch(target string, stripes int) error {
 	_, err := c.perform(target, "/raid/set-prefetch-size", map[string]any{"size": exp})
 	return err
 }
+
+func (e Event) key() string { return fmt.Sprint(e.Time.Unix(), e.Seq, e.Message) }
 
 type Event struct {
 	Time       time.Time

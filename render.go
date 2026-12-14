@@ -176,7 +176,7 @@ func bayColor(sl *Slot) func(string) string {
 	switch {
 	case sl == nil || sl.Model == "":
 		return grey
-	case !sl.Online || (sl.Smart != "" && sl.Smart != "drive-tested-ok"):
+	case !sl.Online || sl.Errors > 0 || (sl.Smart != "" && sl.Smart != "drive-tested-ok"):
 		return red
 	case sl.Rebuild || sl.Orphan || !sl.Member:
 		return amber
@@ -357,10 +357,15 @@ func slotState(sl *Slot) string {
 	switch {
 	case sl.Smart != "" && sl.Smart != "drive-tested-ok" && sl.Smart != "slot-is-empty":
 		return sl.Smart
-	case sl.Rebuild:
-		return "rebuilding"
 	case !sl.Online:
 		return "offline"
+	case sl.Errors > 0:
+		if sl.Errors > 99 {
+			return "99+ errors"
+		}
+		return fmt.Sprintf("%d error%s", sl.Errors, map[bool]string{true: "", false: "s"}[sl.Errors == 1])
+	case sl.Rebuild:
+		return "rebuilding"
 	case sl.Orphan:
 		return "orphaned"
 	case !sl.Member:
