@@ -8,7 +8,7 @@ def deobf(s):
     return bytes(x ^ ((KEY[i % 16] ^ (85 + i)) & 0xff) for i, x in enumerate(b)).decode()
 
 PASSWORDS = {"guest": "public", "admin": "private"}
-state = {"service": "off", "prefetch": {"top": 3, "bottom": 3},
+state = {"service": "off", "power": 1, "power_log": [], "prefetch": {"top": 3, "bottom": 3},
          # Upper bay 6 is a clean spare; lower bay 6 (front bay 13) is orphaned.
          "members": {"top": [1, 2, 3, 4, 5], "bottom": [1, 2, 3, 4, 5]},
          "installed": {"top": 6, "bottom": 6}, "orphans": {"top": [], "bottom": [6]},
@@ -84,6 +84,17 @@ class H(http.server.BaseHTTPRequestHandler):
         ctrl = self.headers.get("Apple-Xsync", "top")
         req = plistlib.loads(raw) if raw else None
 
+        if self.path == "/cgi-bin/acp-action" and "power-state-get" in req:
+            return self.reply({"power-state-get": {"power-state": state["power"]}})
+        if self.path == "/cgi-bin/acp-action" and "power" in req:
+            if user != "admin":
+                return self.reply({"power": {"status": -16}})
+            state["power_log"].append((self.headers.get("Apple-Xsync"), req["power"]["action"], time.time()))
+            state["power"] = 1 if req["power"]["action"] == "on" else 0
+            return self.reply({"power": {}})
+        # In standby the data side doesn't answer.
+        if state["power"] == 0 and self.path in ("/cgi-bin/rsp-action", "/cgi-bin/diagnostic-action", "/cgi-bin/perform"):
+            return self.reply({"status": -6})
         if self.path == "/cgi-bin/acp-get":
             vals = {"syPN": "Test RAID", "syNm": "xserve-raid", "syVs": "1.5.1", "sySN": "QP0000TEST1",
                     "syUT": 123456, "laIP": "192.168.0.111"}

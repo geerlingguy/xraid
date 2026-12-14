@@ -10,6 +10,7 @@ import (
 
 type Snapshot struct {
 	Time        time.Time
+	Standby     bool
 	Name        string
 	Version     string
 	Serial      string
@@ -103,6 +104,12 @@ func Poll(c *Client, ec *EventLogCache) *Snapshot {
 	s.IP = fmt.Sprint(firstOf(props, "laIP"))
 	if u, ok := props["syUT"].(int64); ok {
 		s.Uptime = u
+	}
+
+	// In standby only the management side answers; skip the rest.
+	if on, err := c.PowerState(); err == nil && !on {
+		s.Standby = true
+		return s
 	}
 
 	if t, err := c.Temperature(Top, "ambient"); err == nil {

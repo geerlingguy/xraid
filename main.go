@@ -49,6 +49,7 @@ func main() {
 		os.Exit(2)
 	}
 	color = !*noColor && os.Getenv("NO_COLOR") == "" && isTerminal()
+	canManage = *adminPassword != ""
 	if *dump {
 		Dump = os.Stderr
 	}
@@ -171,7 +172,7 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 	showLog := false
 	help := "q quit  r refresh  l log  h help  c silence"
 	if admin != nil {
-		help += "  i identify  p prefetch  a arrays"
+		help += "  i identify  p prefetch  a arrays  o power"
 	}
 
 	var frame []string
@@ -193,7 +194,11 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 		case ui.notice != "":
 			footer = []string{ui.notice}
 		}
-		footer = append(footer, dim(help))
+		keyLine := help
+		if width(keyLine) > cols {
+			keyLine = compactHelp(help)
+		}
+		footer = append(footer, dim(keyLine))
 		lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
 		lines = lines[:min(len(lines), max(rows-len(footer), 0))]
 		frame = paintFrame(append(lines, footer...), frame)
@@ -260,7 +265,15 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 				ui.helpMenu()
 			case 'i', 'p', 'a':
 				if ui.ready() {
+					if ui.snap.Standby {
+						ui.setNotice(amber("The RAID is in standby; press o to power it on."))
+						break
+					}
 					map[byte]func(){'i': ui.toggleIdentify, 'p': ui.prefetchMenu, 'a': ui.arrayMenu}[k]()
+				}
+			case 'o':
+				if ui.ready() {
+					ui.powerMenu()
 				}
 			}
 		}
@@ -296,7 +309,7 @@ func (t *tui) ready() bool {
 	case t.busy || time.Now().Before(t.quietUntil):
 		// Ignore key repeat during and just after a change.
 		return false
-	case t.snap == nil || t.snap.Controllers[0] == nil:
+	case t.snap == nil || (t.snap.Controllers[0] == nil && !t.snap.Standby):
 		t.setNotice(amber("Waiting for status…"))
 	default:
 		return true
@@ -470,6 +483,7 @@ func (t *tui) helpMenu() {
 		key("i", "toggle the identify light on the front panel"),
 		key("p", "set read prefetch (1, 8 or 128 stripes) on both controllers"),
 		key("a", "arrays and drives: parity checks, expansion, orphaned drives"),
+		key("o", "power: shut down to standby, or power on from standby"),
 		"",
 		bold("Drive bays"),
 		"  " + green("■") + " online  " + amber("■") + " spare/rebuilding/orphaned  " + red("■") + " errors/offline/SMART  " + grey("■") + " empty",
@@ -486,6 +500,66 @@ func (t *tui) helpMenu() {
 		"Command line: -once prints status, -json prints it as JSON, -events prints the event log, -dump shows raw controller responses.",
 	}
 	t.menu = &menu{title: "Help", lines: lines, anyKey: true}
+}
+
+func (t *tui) powerMenu() {
+	if t.snap.Standby {
+		t.menu = &menu{
+			title: "Power",
+			lines: []string{"The RAID is in standby.", "", bold("o") + "  Power on   the drives take a minute or so to spin up"},
+			keys: map[byte]func(){'o': func() {
+				t.act("Powering on (takes a few seconds)…", func() result {
+					if err := t.admin.SetPower(true); err != nil {
+						return failed("Power on", err)
+					}
+					return result{notice: green("Power-on sent. The drives take a minute or so to spin up.")}
+				})
+			}},
+		}
+		return
+	}
+	lines := []string{
+		"Shutting down puts the RAID in standby: the arrays go offline to the host, but the management port stays up so you can power it back on here. Unplug both power cords afterward to turn it fully off.",
+		"",
+		"Eject the RAID's volumes on the host first.",
+	}
+	for i, rc := range t.snap.Controllers {
+		for _, a := range rc.arrays() {
+			if a.Operation != "" {
+				lines = append(lines, red(fmt.Sprintf("%s array %d is busy (%s %d%%). Shutting down interrupts it.", sides[i], a.ID, a.Operation, a.Progress)))
+			}
+		}
+	}
+	lines = append(lines, "", bold("s")+"  Shut down")
+	t.menu = &menu{title: "Power", lines: lines, keys: map[byte]func(){'s': func() {
+		t.confirm("Shut down the Xserve RAID", []string{"Both controllers go to standby. Hosts lose access to the arrays until it's powered on again."}, func() {
+			t.act("Shutting down…", func() result {
+				if err := t.admin.SetPower(false); err != nil {
+					return failed("Shut down", err)
+				}
+				return result{notice: green("Shutdown sent. The RAID is going to standby.")}
+			})
+		})
+	}}}
+}
+
+// arrays is nil-safe for a controller that didn't answer.
+func (rc *Controller) arrays() []Array {
+	if rc == nil {
+		return nil
+	}
+	return rc.Arrays
+}
+
+// compactHelp shortens the key line to just the keys for narrow terminals.
+func compactHelp(help string) string {
+	var keys []string
+	for _, f := range strings.Split(help, "  ") {
+		if k, _, ok := strings.Cut(f, " "); ok && k != "h" {
+			keys = append(keys, k)
+		}
+	}
+	return strings.Join(keys, " ") + "   h help"
 }
 
 var sides = []string{"Upper", "Lower"}
