@@ -155,6 +155,7 @@ All `perform` methods unless noted.
 | Service ID light | `acp-action` `led` | `name: service`, `state: on/off` |
 | Set clock | `rsp-action` `set-rtc` | `rtc` (date) |
 | Clear event log | `/system/clear-event-log` | — |
+| Clear error status / silence alarm | `/system/monitor-reset` | — (RAID Admin sends it to both controllers) |
 | Verify parity | `/raid/array/verify-check-data` | `array-id`, `flag`: `1` start, `2` stop |
 | Rebuild parity | `rsp-action` `recalculate-check-data` | `array-id`, `action: start` (can't be stopped) |
 | Expand array | `/raid/array/expand` | `array-id`, `count` (number of spare drives; the controller picks which) |
