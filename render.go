@@ -122,7 +122,7 @@ func render(s *Snapshot, addr string, termWidth int, notice string) string {
 	}
 
 	for _, e := range s.Errors {
-		out = append(out, red("! ")+e)
+		out = append(out, red("! "+trunc(e, max(termWidth-2, 20))))
 	}
 	if notice != "" {
 		out = append(out, notice)

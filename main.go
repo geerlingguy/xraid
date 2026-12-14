@@ -155,9 +155,9 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 	var evErr error
 	rows, cols := termSize()
 	showLog := false
-	help := "q quit  r refresh  l event log"
+	help := "q quit  r refresh  l log  h help"
 	if admin != nil {
-		help += "  i identify light  p prefetch  a arrays"
+		help += "  i identify  p prefetch  a arrays"
 	}
 
 	var frame []string
@@ -237,6 +237,9 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 				if showLog {
 					evs, evErr = allEvents(c)
 				}
+			case 'h', '?':
+				showLog = false
+				ui.helpMenu()
 			case 'i', 'p', 'a':
 				if ui.ready() {
 					map[byte]func(){'i': ui.toggleIdentify, 'p': ui.prefetchMenu, 'a': ui.arrayMenu}[k]()
@@ -302,6 +305,7 @@ type menu struct {
 	confirm   string // word to type before onConfirm runs
 	typed     string
 	onConfirm func()
+	anyKey    bool // any key closes it (help)
 }
 
 func (m *menu) render(cols int) []string {
@@ -313,7 +317,11 @@ func (m *menu) render(cols int) []string {
 	if m.confirm != "" {
 		lines = append(lines, "", fmt.Sprintf("Type %s and press Return to continue: %s▏", bold(m.confirm), m.typed))
 	}
-	return box(m.title, dim("Esc cancel"), lines, w)
+	right := "Esc cancel"
+	if m.anyKey {
+		right = "any key closes"
+	}
+	return box(m.title, dim(right), lines, w)
 }
 
 // wrap breaks plain text at word boundaries; colored lines are left alone.
@@ -354,6 +362,8 @@ func (t *tui) menuKey(k byte) {
 		}
 	case m.confirm != "" && k >= ' ' && k < 127:
 		m.typed += string(k)
+	case m.anyKey:
+		t.menu = nil
 	case m.confirm == "":
 		if f, ok := m.keys[k]; ok {
 			t.menu = nil
@@ -406,6 +416,34 @@ func (t *tui) prefetchMenu() {
 		}
 	}
 	t.menu = m
+}
+
+func (t *tui) helpMenu() {
+	key := func(k, desc string) string { return fmt.Sprintf("  %s  %s", bold(fmt.Sprintf("%-3s", k)), desc) }
+	lines := []string{
+		bold("Keys"),
+		key("r", "refresh now (it also refreshes on its own every -interval)"),
+		key("l", "event log from both controllers; press l again to return"),
+		key("h ?", "this help"),
+		key("q", "quit"),
+		"",
+		bold("Management") + dim("  (start xraid with -admin-password to enable)"),
+		key("i", "toggle the identify light on the front panel"),
+		key("p", "set read prefetch (1, 8 or 128 stripes) on both controllers"),
+		key("a", "arrays and drives: parity checks, expansion, orphaned drives"),
+		"",
+		bold("Drive bays"),
+		"  " + green("■") + " online  " + amber("■") + " spare/rebuilding/orphaned  " + red("■") + " offline/SMART  " + grey("■") + " empty",
+		"",
+		bold("Spares"),
+		"Any clean drive outside an array is a hot spare. With auto-rebuild on, the controller rebuilds onto it when an array member fails. To replace a failed drive, swap it; the new drive becomes a spare and the rebuild starts on its own. A drive with RAID data from another array shows as orphaned until you make it available (a menu).",
+		"",
+		bold("Remap"),
+		"Remapped block count reported by each drive. A count that keeps rising points to a failing drive.",
+		"",
+		"Command line: -once prints status, -json prints it as JSON, -events prints the event log, -dump shows raw controller responses.",
+	}
+	t.menu = &menu{title: "Help", lines: lines, anyKey: true}
 }
 
 var sides = []string{"Upper", "Lower"}
