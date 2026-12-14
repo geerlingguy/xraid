@@ -178,6 +178,7 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 		help += "  i identify light  p prefetch"
 	}
 
+	var frame []string
 	draw := func() {
 		var body string
 		switch {
@@ -192,9 +193,7 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 			}
 			body = render(snap, addr, cols, n)
 		}
-		// Clear each line's leftovers from a longer previous frame.
-		out := strings.ReplaceAll(body+dim(help), "\n", "\x1b[K\n")
-		fmt.Print("\x1b[H" + out + "\x1b[K\x1b[J")
+		frame = paintFrame(strings.Split(body+dim(help), "\n"), frame)
 	}
 
 	poll()
@@ -205,6 +204,9 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 			return nil
 		case <-winch:
 			cols = termWidth()
+			// Wrapped lines may have moved; repaint everything.
+			frame = nil
+			fmt.Print("\x1b[2J")
 		case snap = <-results:
 			polling = false
 			if repoll {
@@ -300,6 +302,22 @@ func setPrefetch(admin *Client, n int) error {
 		}
 	}
 	return nil
+}
+
+// paintFrame writes only the lines that differ from prev and returns the new frame.
+func paintFrame(lines, prev []string) []string {
+	var b strings.Builder
+	for i, l := range lines {
+		if i < len(prev) && prev[i] == l {
+			continue
+		}
+		fmt.Fprintf(&b, "\x1b[%d;1H%s\x1b[K", i+1, l)
+	}
+	if len(lines) < len(prev) {
+		fmt.Fprintf(&b, "\x1b[%d;1H\x1b[J", len(lines)+1)
+	}
+	fmt.Print(b.String())
+	return lines
 }
 
 func stty(args ...string) (string, error) {
