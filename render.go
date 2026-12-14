@@ -30,7 +30,7 @@ func status(s string) string {
 	switch strings.ToLower(s) {
 	case "ok", "okay", "online", "up", "on", "drive-tested-ok", "locked", "unlocked", "master":
 		return green(s)
-	case "degraded", "predictive-failure", "charging", "rebuilding", "spare":
+	case "degraded", "predictive-failure", "charging", "rebuilding", "spare", "orphaned":
 		return amber(s)
 	case "", "-":
 		return dim("-")
@@ -122,7 +122,7 @@ func render(s *Snapshot, addr string, termWidth int, notice string) string {
 	}
 
 	for _, e := range s.Errors {
-		out = append(out, red("! ")+e)
+		out = append(out, red("! "+trunc(e, max(termWidth-2, 20))))
 	}
 	if notice != "" {
 		out = append(out, notice)
@@ -178,7 +178,7 @@ func bayColor(sl *Slot) func(string) string {
 		return grey
 	case !sl.Online || (sl.Smart != "" && sl.Smart != "drive-tested-ok"):
 		return red
-	case sl.Rebuild || !sl.Member:
+	case sl.Rebuild || sl.Orphan || !sl.Member:
 		return amber
 	}
 	return green
@@ -213,7 +213,7 @@ func frontPanel(s *Snapshot) []string {
 		rows[i] = " " + rows[i]
 	}
 	label := dim(pad("  Upper controller", 38) + "Lower controller")
-	legend := "  " + green("■") + " online   " + amber("■") + " spare/rebuilding   " + red("■") + " fault   " + grey("■") + " empty"
+	legend := "  " + green("■") + " online   " + amber("■") + " spare/rebuilding/orphaned   " + red("■") + " fault   " + grey("■") + " empty"
 	return append(rows, label, legend)
 }
 
@@ -232,6 +232,12 @@ func controllerLines(rc *Controller, i int) []string {
 		kv("FC link", fc),
 		kv("WWPN", orDash(rc.WWPN)) + dim(fmt.Sprintf("   Errors %d/%d", max(rc.LinkFails, 0), max(rc.CRCErrors, 0))),
 	}
+	spares := dim("none")
+	if ids := rc.Spares(); len(ids) > 0 {
+		spares = "bays " + slotList(ids, i)
+	}
+	rebuild := map[bool]string{true: green("on"), false: amber("off")}[rc.AutoRebuild]
+	lines = append(lines, kv("Spares", spares+dim("   Auto-rebuild ")+rebuild))
 	if bad := badMonitors(rc.Monitor); bad != "" {
 		lines = append(lines, kv("Alerts", red(bad)))
 	}
@@ -242,13 +248,13 @@ func controllerLines(rc *Controller, i int) []string {
 	}
 	for _, a := range rc.Arrays {
 		l := kv(fmt.Sprintf("Array %d", a.ID), fmt.Sprintf("RAID %s  %s  %.0f GB  bays %s", a.Level, status(a.Status), a.SizeGB, slotList(a.Members, i)))
-		if a.Operation != "" {
-			l += amber(fmt.Sprintf("  %s %d%%", a.Operation, a.Progress))
-		}
 		lines = append(lines, l)
+		if a.Operation != "" {
+			lines = append(lines, kv("", amber(fmt.Sprintf("%s %d%%", a.Operation, a.Progress))))
+		}
 	}
 
-	lines = append(lines, "", dim(fmt.Sprintf("%-4s%-16s%-10s%6s %6s  %s", "Bay", "Drive", "Firmware", "Size", "Remap", "SMART")))
+	lines = append(lines, "", dim(fmt.Sprintf("%-4s%-16s%-10s%6s %6s  %s", "Bay", "Drive", "Firmware", "Size", "Remap", "Status")))
 	for id := 1; id <= 7; id++ {
 		sl := rc.Slots[id]
 		n := id + i*7
@@ -262,7 +268,7 @@ func controllerLines(rc *Controller, i int) []string {
 		}
 		lines = append(lines, fmt.Sprintf("%s%-16s%-10s%3.0f GB %s  %s",
 			bayColor(sl)(fmt.Sprintf("%-4d", n)), trunc(model(sl.Model), 15), trunc(sl.Firmware, 9), sl.SizeGB,
-			remap, status(smart(sl.Smart))))
+			remap, status(slotState(sl))))
 	}
 
 	return lines
@@ -346,14 +352,21 @@ func battery(rc *Controller) string {
 	return green(fmt.Sprintf("%d%%", rc.BatteryPct))
 }
 
-func smart(s string) string {
-	switch s {
-	case "drive-tested-ok":
-		return "ok"
-	case "slot-is-empty", "":
-		return "-"
+// slotState summarizes a drive; a SMART problem takes priority.
+func slotState(sl *Slot) string {
+	switch {
+	case sl.Smart != "" && sl.Smart != "drive-tested-ok" && sl.Smart != "slot-is-empty":
+		return sl.Smart
+	case sl.Rebuild:
+		return "rebuilding"
+	case !sl.Online:
+		return "offline"
+	case sl.Orphan:
+		return "orphaned"
+	case !sl.Member:
+		return "spare"
 	}
-	return s
+	return "online"
 }
 
 func badMonitors(m map[string]string) string {

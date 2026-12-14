@@ -27,6 +27,7 @@ type Controller struct {
 	Serial          string
 	MemoryMB        int64
 	WriteCache      bool
+	AutoRebuild     bool
 	Prefetch        int64 // stripes
 	CacheHit        int64
 	AmbientC        int64
@@ -69,6 +70,7 @@ type Slot struct {
 	Member    bool
 	Rebuild   bool
 	Smart     string
+	Orphan    bool
 }
 
 func sectorsToGB(s int64) float64 { return float64(s) * 512 / 1e9 }
@@ -134,6 +136,7 @@ func pollController(c *Client, target string, fail func(string, error)) *Control
 		rc.Serial = str(p, "serial-number")
 		rc.MemoryMB = num(p, "memory-size")
 		rc.WriteCache = truthy(p, "write-buffer-enabled")
+		rc.AutoRebuild = truthy(p, "auto-rebuild-enabled")
 		if e := num(p, "prefetch-size"); e >= 0 {
 			rc.Prefetch = 1 << e
 		}
@@ -188,6 +191,20 @@ func pollController(c *Client, target string, fail func(string, error)) *Control
 		fail(label("page 16"), err)
 	}
 
+	// Like RAID Admin, only check for orphans when a drive isn't in an array.
+	if rc.hasUnassigned() {
+		if p, err := c.Page(target, 32); err == nil {
+			for _, sl := range list(p["slots"]) {
+				m, _ := sl.(map[string]any)
+				if id := nativeSlot(num(m, "id")); id != 0 && num(m, "reason") > 0 && rc.Slots[id] != nil {
+					rc.Slots[id].Orphan = true
+				}
+			}
+		} else {
+			fail(label("page 32"), err)
+		}
+	}
+
 	if st, err := c.SystemStatus(target); err == nil {
 		r := dict(st, "raid-controller")
 		rc.FCLink = str(r, "fibre-link-state")
@@ -227,6 +244,36 @@ func pollController(c *Client, target string, fail func(string, error)) *Control
 		fail(label("blower"), err)
 	}
 	return rc
+}
+
+func (rc *Controller) hasUnassigned() bool {
+	for _, sl := range rc.Slots {
+		if sl != nil && sl.Model != "" && !sl.Member {
+			return true
+		}
+	}
+	return false
+}
+
+// Spares are installed drives outside any array that aren't orphaned.
+func (rc *Controller) Spares() []int64 {
+	var ids []int64
+	for id, sl := range rc.Slots {
+		if sl != nil && sl.Model != "" && sl.Online && !sl.Member && !sl.Orphan {
+			ids = append(ids, int64(id))
+		}
+	}
+	return ids
+}
+
+func (rc *Controller) Orphans() []int64 {
+	var ids []int64
+	for id, sl := range rc.Slots {
+		if sl != nil && sl.Model != "" && sl.Orphan {
+			ids = append(ids, int64(id))
+		}
+	}
+	return ids
 }
 
 func (rc *Controller) slot(id int64) *Slot {

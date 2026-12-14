@@ -8,20 +8,25 @@ def deobf(s):
     return bytes(x ^ ((KEY[i % 16] ^ (85 + i)) & 0xff) for i, x in enumerate(b)).decode()
 
 PASSWORDS = {"guest": "public", "admin": "private"}
-state = {"service": "off", "prefetch": {"top": 3, "bottom": 3}}
+state = {"service": "off", "prefetch": {"top": 3, "bottom": 3},
+         # Upper bay 6 is a clean spare; lower bay 6 (front bay 13) is orphaned.
+         "members": {"top": [1, 2, 3, 4, 5], "bottom": [1, 2, 3, 4, 5]},
+         "installed": {"top": 6, "bottom": 6}, "orphans": {"top": [], "bottom": [6]},
+         "verify": {"top": 255, "bottom": 255}}
 
 def slots_page16(ctrl):
     n = 5
-    remaps = {"top": [8192, 256, 10752, 256, 1024], "bottom": [0] * 5}[ctrl]
+    remaps = {"top": [8192, 256, 10752, 256, 1024, 0], "bottom": [0] * 6}[ctrl]
     return [{"id": i, "disk-vendor-id": "Hitachi HDT722525DLAT8", "disk-firmware-version": "V48BJ91A",
              "disk-sector-capacity": 490234752, "disk-bad-block-count": 0,
-             "disk-remap-count": remaps[i - 1]} for i in range(1, n + 1)]
+             "disk-remap-count": remaps[i - 1]} for i in range(1, state["installed"][ctrl] + 1)]
 
 def page(ctrl, pid):
     if pid == 0:
         return {"id": 0, "firmware-version": "1.2/1.19f" if ctrl == "top" else "1.5.1/1.51c",
                 "model-name": "Xserve RAID", "serial-number": "QP0000TEST1", "memory-size": 512,
                 "write-buffer-enabled": ctrl == "bottom", "prefetch-size": state["prefetch"][ctrl],
+                "auto-rebuild-enabled": True,
                 "cache-hit-ratio": 91, "fibre-channel-mac-address": "20:00:00:30:65:12:34:56",
                 "link-failure-count": 1, "invalid-crc-count": 0,
                 "host-interfaces": [{"id": 1, "type": "fibre-channel", "topology": "auto",
@@ -30,12 +35,16 @@ def page(ctrl, pid):
     if pid == 1:
         return {"id": 1, "cpu-temperature": 41,
                 "arrays": [{"id": 1, "raid-level": "5", "raid-status": "online", "sector-capacity": 1960939008,
-                            "stripe-size": 64, "member-count": 5,
-                            "members": [{"slot-id": i} for i in range(1, 6)],
-                            "progress": {"initialize": 255, "verify": 255}}],
-                "slots": [{"id": i, "status": {"online": i <= 5, "array-member": i <= 5,
+                            "stripe-size": 64, "member-count": len(state["members"][ctrl]),
+                            "members": [{"slot-id": i} for i in state["members"][ctrl]],
+                            "progress": {"initialize": 255, "verify": state["verify"][ctrl]}}],
+                "slots": [{"id": i, "status": {"online": i <= state["installed"][ctrl],
+                                               "array-member": i in state["members"][ctrl],
                                                "rebuilding": False, "disk-cache-enabled": True}}
                           for i in range(1, 8)]}
+    if pid == 32:
+        return {"id": 32, "slots": [{"id": i, "reason": 1 if i in state["orphans"][ctrl] else 0}
+                                    for i in range(1, 8)]}
     if pid == 16:
         return {"id": 16, "slots": slots_page16(ctrl)}
     return {"id": pid}
@@ -79,6 +88,10 @@ class H(http.server.BaseHTTPRequestHandler):
             vals = {"syPN": "Test RAID", "syNm": "xserve-raid", "syVs": "1.5.1", "sySN": "QP0000TEST1",
                     "syUT": 123456, "laIP": "192.168.0.111"}
             return self.reply({k: {"data": vals[k]} if k in vals else {"status": -10} for k in req})
+        if self.path == "/cgi-bin/rsp-action" and "recalculate-check-data" in req:
+            if user != "admin":
+                return self.reply({"recalculate-check-data": {"status": -16}})
+            return self.reply({"recalculate-check-data": {}})
         if self.path == "/cgi-bin/rsp-action" and "get-page" in req:
             return self.reply({"get-page": page(ctrl, req["get-page"]["page-id"])})
         if self.path == "/cgi-bin/diagnostic-action":
@@ -109,6 +122,19 @@ class H(http.server.BaseHTTPRequestHandler):
             elif m == "/system/get-event-log":
                 out = {"entries": [f"2026-12-04 21:5{i}:00,{i},{3 if i == 2 else 6},1,Sample {ctrl} event {i}"
                                    for i in range(3)]}
+            elif m in ("/raid/array/verify-check-data", "/raid/array/expand", "/raid/delete-broken-raid-member"):
+                if user != "admin":
+                    return self.reply({"responses": [{"method": m, "status": -16}]})
+                inp = r["inputs"]
+                if m.endswith("verify-check-data"):
+                    state["verify"][ctrl] = 37 if inp["flag"] == 1 else 255
+                elif m.endswith("expand"):
+                    spares = [i for i in range(1, state["installed"][ctrl] + 1)
+                              if i not in state["members"][ctrl] and i not in state["orphans"][ctrl]]
+                    state["members"][ctrl] += spares[:inp["count"]]
+                else:
+                    state["orphans"][ctrl].remove(inp["drive-id"])
+                out = {}
             elif m == "/raid/set-prefetch-size":
                 if user != "admin":
                     return self.reply({"responses": [{"method": m, "status": -16}]})

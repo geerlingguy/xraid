@@ -106,12 +106,6 @@ func allEvents(c *Client) ([]Event, error) {
 	return all, nil
 }
 
-const prefetchHelp = `Read prefetch: how far ahead each controller reads into its cache.
-  1  1 stripe     small random reads (databases, many small files)
-  2  8 stripes    general use (default)
-  3  128 stripes  large sequential reads (video, disk images, backups)
-  Esc  cancel`
-
 func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 	restore, err := rawTerminal()
 	if err != nil {
@@ -151,31 +145,19 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 		go func() { results <- Poll(c) }()
 	}
 
-	type result struct {
-		notice string
-		apply  func(*Snapshot)
-	}
-	actions := make(chan result)
-	busy := false
-	var quietUntil time.Time
-	act := func(pending string, fn func() result) string {
-		busy = true
-		go func() { actions <- fn() }()
-		return amber(pending)
-	}
-
+	ui := &tui{admin: admin}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	clock := time.NewTicker(time.Second)
+	defer clock.Stop()
 
-	var snap *Snapshot
 	var evs []Event
 	var evErr error
-	cols := termWidth()
-	showLog, menu := false, false
-	notice := ""
-	help := "q quit  r refresh  l event log"
+	rows, cols := termSize()
+	showLog := false
+	help := "q quit  r refresh  l log  h help"
 	if admin != nil {
-		help += "  i identify light  p prefetch"
+		help += "  i identify  p prefetch  a arrays"
 	}
 
 	var frame []string
@@ -184,16 +166,23 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 		switch {
 		case showLog:
 			body = renderLog(evs, evErr, cols)
-		case snap == nil:
+		case ui.snap == nil:
 			body = "Connecting to " + addr + "…\n"
 		default:
-			n := notice
-			if menu {
-				n = prefetchMenu(snap)
-			}
-			body = render(snap, addr, cols, n)
+			body = render(ui.snap, addr, cols, "")
 		}
-		frame = paintFrame(strings.Split(body+dim(help), "\n"), frame)
+		// Keep the menu or message and key help on screen; trim the body to fit above them.
+		var footer []string
+		switch {
+		case ui.menu != nil && !showLog:
+			footer = ui.menu.render(cols)
+		case ui.notice != "":
+			footer = []string{ui.notice}
+		}
+		footer = append(footer, dim(help))
+		lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+		lines = lines[:min(len(lines), max(rows-len(footer), 0))]
+		frame = paintFrame(append(lines, footer...), frame)
 	}
 
 	poll()
@@ -203,47 +192,39 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 		case <-sig:
 			return nil
 		case <-winch:
-			cols = termWidth()
+			rows, cols = termSize()
 			// Wrapped lines may have moved; repaint everything.
 			frame = nil
 			fmt.Print("\x1b[2J")
-		case snap = <-results:
+		case snap := <-results:
+			ui.snap = snap
 			polling = false
 			if repoll {
 				repoll = false
 				poll()
 			}
-		case r := <-actions:
-			busy = false
-			notice = r.notice
+		case r := <-ui.actions:
+			ui.busy = false
+			ui.setNotice(r.notice)
 			// Show the change now, and swallow key repeat from a held key.
-			if r.apply != nil && snap != nil {
-				r.apply(snap)
+			if r.apply != nil && ui.snap != nil {
+				r.apply(ui.snap)
 			}
-			quietUntil = time.Now().Add(time.Second)
+			ui.quietUntil = time.Now().Add(time.Second)
 			poll()
 		case <-ticker.C:
 			poll()
+		case <-clock.C:
+			if ui.notice == "" || ui.busy || time.Since(ui.noticeAt) < 5*time.Second {
+				continue
+			}
+			ui.notice = ""
 		case k, ok := <-keys:
 			if !ok {
 				return nil
 			}
-			if menu {
-				menu = false
-				if n, ok := map[byte]int{'1': 1, '2': 8, '3': 128}[k]; ok {
-					notice = act(fmt.Sprintf("Setting prefetch to %s…", stripes(int64(n))), func() result {
-						if err := setPrefetch(admin, n); err != nil {
-							return result{notice: red("Prefetch: " + err.Error())}
-						}
-						return result{green(fmt.Sprintf("Prefetch set to %s on both controllers.", stripes(int64(n)))), func(s *Snapshot) {
-							for _, rc := range s.Controllers {
-								if rc != nil {
-									rc.Prefetch = int64(n)
-								}
-							}
-						}}
-					})
-				}
+			if ui.menu != nil {
+				ui.menuKey(k)
 				break
 			}
 			switch k {
@@ -256,29 +237,12 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 				if showLog {
 					evs, evErr = allEvents(c)
 				}
-			case 'i', 'p':
-				switch {
-				case admin == nil:
-					notice = amber("Restart with -admin-password to change settings.")
-				case busy || time.Now().Before(quietUntil):
-					// Ignore key repeat during and just after a change.
-				case snap == nil || snap.Controllers[0] == nil:
-					notice = amber("Waiting for status…")
-				case k == 'p':
-					menu, notice = true, ""
-				default:
-					on := snap.Controllers[0].ServiceID != "on"
-					word := map[bool]string{true: "on", false: "off"}[on]
-					notice = act("Turning identify light "+word+"…", func() result {
-						if err := admin.SetServiceLight(on); err != nil {
-							return result{notice: red("Identify light: " + err.Error())}
-						}
-						return result{green("Identify light turned " + word + "."), func(s *Snapshot) {
-							if s.Controllers[0] != nil {
-								s.Controllers[0].ServiceID = word
-							}
-						}}
-					})
+			case 'h', '?':
+				showLog = false
+				ui.helpMenu()
+			case 'i', 'p', 'a':
+				if ui.ready() {
+					map[byte]func(){'i': ui.toggleIdentify, 'p': ui.prefetchMenu, 'a': ui.arrayMenu}[k]()
 				}
 			}
 		}
@@ -286,12 +250,350 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 	}
 }
 
-func prefetchMenu(s *Snapshot) string {
-	cur := ""
-	if s.Controllers[0] != nil {
-		cur = "  (now " + stripes(s.Controllers[0].Prefetch) + ")"
+// tui holds interactive state shared by the menus and actions.
+type tui struct {
+	admin      *Client
+	snap       *Snapshot
+	menu       *menu
+	notice     string
+	noticeAt   time.Time
+	busy       bool
+	quietUntil time.Time
+	actions    chan result
+}
+
+type result struct {
+	notice string
+	apply  func(*Snapshot)
+}
+
+func (t *tui) setNotice(s string) { t.notice, t.noticeAt = s, time.Now() }
+
+// ready reports whether a management action can start now.
+func (t *tui) ready() bool {
+	switch {
+	case t.admin == nil:
+		t.setNotice(amber("Restart with -admin-password to change settings."))
+	case t.busy || time.Now().Before(t.quietUntil):
+		// Ignore key repeat during and just after a change.
+		return false
+	case t.snap == nil || t.snap.Controllers[0] == nil:
+		t.setNotice(amber("Waiting for status…"))
+	default:
+		return true
 	}
-	return bold(strings.Replace(prefetchHelp, "cache.", "cache."+cur, 1))
+	return false
+}
+
+// act runs fn in the background, showing pending until it finishes.
+func (t *tui) act(pending string, fn func() result) {
+	if t.actions == nil {
+		t.actions = make(chan result)
+	}
+	t.busy = true
+	t.setNotice(amber(pending))
+	go func() { t.actions <- fn() }()
+}
+
+func failed(what string, err error) result { return result{notice: red(what + ": " + err.Error())} }
+
+// menu is a boxed list of choices, optionally ending in a typed confirmation.
+type menu struct {
+	title     string
+	lines     []string
+	keys      map[byte]func()
+	confirm   string // word to type before onConfirm runs
+	typed     string
+	onConfirm func()
+	anyKey    bool // any key closes it (help)
+}
+
+func (m *menu) render(cols int) []string {
+	w := min(max(cols, panelWidth), panelWidth*2+2)
+	var lines []string
+	for _, l := range m.lines {
+		lines = append(lines, wrap(l, w-4)...)
+	}
+	if m.confirm != "" {
+		lines = append(lines, "", fmt.Sprintf("Type %s and press Return to continue: %s▏", bold(m.confirm), m.typed))
+	}
+	right := "Esc cancel"
+	if m.anyKey {
+		right = "any key closes"
+	}
+	return box(m.title, dim(right), lines, w)
+}
+
+// wrap breaks plain text at word boundaries; colored lines are left alone.
+func wrap(s string, w int) []string {
+	if width(s) <= w || strings.Contains(s, "\x1b") {
+		return []string{s}
+	}
+	var out []string
+	line := ""
+	for _, word := range strings.Fields(s) {
+		if line != "" && width(line)+1+width(word) > w {
+			out = append(out, line)
+			line = ""
+		}
+		if line != "" {
+			line += " "
+		}
+		line += word
+	}
+	return append(out, line)
+}
+
+func (t *tui) menuKey(k byte) {
+	m := t.menu
+	switch {
+	case k == 27:
+		t.menu = nil
+	case m.confirm != "" && (k == '\r' || k == '\n'):
+		t.menu = nil
+		if strings.EqualFold(m.typed, m.confirm) {
+			m.onConfirm()
+		} else {
+			t.setNotice(dim("Cancelled."))
+		}
+	case m.confirm != "" && (k == 127 || k == 8):
+		if m.typed != "" {
+			m.typed = m.typed[:len(m.typed)-1]
+		}
+	case m.confirm != "" && k >= ' ' && k < 127:
+		m.typed += string(k)
+	case m.anyKey:
+		t.menu = nil
+	case m.confirm == "":
+		if f, ok := m.keys[k]; ok {
+			t.menu = nil
+			f()
+		}
+	}
+}
+
+func (t *tui) toggleIdentify() {
+	on := t.snap.Controllers[0].ServiceID != "on"
+	word := map[bool]string{true: "on", false: "off"}[on]
+	t.act("Turning identify light "+word+"…", func() result {
+		if err := t.admin.SetServiceLight(on); err != nil {
+			return failed("Identify light", err)
+		}
+		return result{green("Identify light turned " + word + "."), func(s *Snapshot) {
+			if s.Controllers[0] != nil {
+				s.Controllers[0].ServiceID = word
+			}
+		}}
+	})
+}
+
+func (t *tui) prefetchMenu() {
+	m := &menu{
+		title: "Read prefetch",
+		lines: []string{
+			"How far ahead each controller reads into its cache (now " + stripes(t.snap.Controllers[0].Prefetch) + ").",
+			"",
+			bold("1") + "  1 stripe     small random reads (databases, many small files)",
+			bold("2") + "  8 stripes    general use (default)",
+			bold("3") + "  128 stripes  large sequential reads (video, disk images, backups)",
+		},
+		keys: map[byte]func(){},
+	}
+	for k, n := range map[byte]int{'1': 1, '2': 8, '3': 128} {
+		m.keys[k] = func() {
+			t.act(fmt.Sprintf("Setting prefetch to %s…", stripes(int64(n))), func() result {
+				if err := setPrefetch(t.admin, n); err != nil {
+					return failed("Prefetch", err)
+				}
+				return result{green(fmt.Sprintf("Prefetch set to %s on both controllers.", stripes(int64(n)))), func(s *Snapshot) {
+					for _, rc := range s.Controllers {
+						if rc != nil {
+							rc.Prefetch = int64(n)
+						}
+					}
+				}}
+			})
+		}
+	}
+	t.menu = m
+}
+
+func (t *tui) helpMenu() {
+	key := func(k, desc string) string { return fmt.Sprintf("  %s  %s", bold(fmt.Sprintf("%-3s", k)), desc) }
+	lines := []string{
+		bold("Keys"),
+		key("r", "refresh now (it also refreshes on its own every -interval)"),
+		key("l", "event log from both controllers; press l again to return"),
+		key("h ?", "this help"),
+		key("q", "quit"),
+		"",
+		bold("Management") + dim("  (start xraid with -admin-password to enable)"),
+		key("i", "toggle the identify light on the front panel"),
+		key("p", "set read prefetch (1, 8 or 128 stripes) on both controllers"),
+		key("a", "arrays and drives: parity checks, expansion, orphaned drives"),
+		"",
+		bold("Drive bays"),
+		"  " + green("■") + " online  " + amber("■") + " spare/rebuilding/orphaned  " + red("■") + " offline/SMART  " + grey("■") + " empty",
+		"",
+		bold("Spares"),
+		"Any clean drive outside an array is a hot spare. With auto-rebuild on, the controller rebuilds onto it when an array member fails. To replace a failed drive, swap it; the new drive becomes a spare and the rebuild starts on its own. A drive with RAID data from another array shows as orphaned until you make it available (a menu).",
+		"",
+		bold("Remap"),
+		"Remapped block count reported by each drive. A count that keeps rising points to a failing drive.",
+		"",
+		"Command line: -once prints status, -json prints it as JSON, -events prints the event log, -dump shows raw controller responses.",
+	}
+	t.menu = &menu{title: "Help", lines: lines, anyKey: true}
+}
+
+var sides = []string{"Upper", "Lower"}
+
+func (t *tui) arrayMenu() {
+	m := &menu{
+		title: "Arrays and drives",
+		lines: []string{
+			"Clean drives outside an array are hot spares automatically: when an array member fails, the controller rebuilds onto a spare (if auto-rebuild is on). To replace a failed drive, swap it; the new drive becomes a spare and the rebuild starts on its own.",
+			"",
+		},
+		keys: map[byte]func(){},
+	}
+	key := byte('1')
+	for i, rc := range t.snap.Controllers {
+		if rc == nil {
+			continue
+		}
+		for _, a := range rc.Arrays {
+			i, rc, a := i, rc, a
+			m.lines = append(m.lines, fmt.Sprintf("%s  %s array %d   RAID %s  %s  %.0f GB  bays %s",
+				bold(string(key)), sides[i], a.ID, a.Level, status(a.Status), a.SizeGB, slotList(a.Members, i)))
+			m.keys[key] = func() { t.arrayActions(i, rc, a) }
+			key++
+		}
+	}
+	okey := byte('a')
+	for i, rc := range t.snap.Controllers {
+		if rc == nil {
+			continue
+		}
+		for _, id := range rc.Orphans() {
+			i, rc, id := i, rc, id
+			bay := id + int64(i*7)
+			m.lines = append(m.lines, fmt.Sprintf("%s  Make orphaned drive in bay %d available (erases its old RAID data)", bold(string(okey)), bay))
+			m.keys[okey] = func() {
+				t.confirm(fmt.Sprintf("Make bay %d available", bay), []string{
+					fmt.Sprintf("Bay %d holds a drive with RAID data from another array. This erases that RAID information so the drive can be a spare or join an array.", bay),
+				}, func() {
+					t.act(fmt.Sprintf("Making bay %d available…", bay), func() result {
+						if err := t.admin.MakeAvailable(rc.Target, id); err != nil {
+							return failed("Make available", err)
+						}
+						return result{notice: green(fmt.Sprintf("Bay %d is now available as a spare.", bay))}
+					})
+				})
+			}
+			okey++
+		}
+	}
+	if key == '1' && okey == 'a' {
+		m.lines = append(m.lines, dim("No arrays or orphaned drives."))
+	}
+	t.menu = m
+}
+
+func (t *tui) arrayActions(i int, rc *Controller, a Array) {
+	name := fmt.Sprintf("%s array %d", sides[i], a.ID)
+	busy := a.Operation != ""
+	m := &menu{
+		title: name,
+		lines: []string{fmt.Sprintf("RAID %s  %s  %.0f GB  bays %s", a.Level, status(a.Status), a.SizeGB, slotList(a.Members, i)), ""},
+		keys:  map[byte]func(){},
+	}
+	if busy {
+		m.lines = append(m.lines, amber(fmt.Sprintf("Busy: %s %d%%. Other operations wait until it finishes.", a.Operation, a.Progress)), "")
+	}
+	if a.Operation == "verify" {
+		m.lines = append(m.lines, bold("s")+"  Stop verify")
+		m.keys['s'] = func() {
+			t.act("Stopping verify…", func() result {
+				if err := t.admin.VerifyArray(rc.Target, a.ID, false); err != nil {
+					return failed("Stop verify", err)
+				}
+				return result{notice: green("Verify stopped.")}
+			})
+		}
+	}
+	parity := a.Level != "0" && a.Level != "JBOD"
+	if !busy && parity {
+		m.lines = append(m.lines,
+			bold("v")+"  Verify parity     read-only check; results appear in the event log",
+			bold("r")+"  Rebuild parity    rewrites parity data; takes hours and can't be stopped")
+		m.keys['v'] = func() {
+			t.act("Starting verify…", func() result {
+				if err := t.admin.VerifyArray(rc.Target, a.ID, true); err != nil {
+					return failed("Verify", err)
+				}
+				return result{notice: green("Verify started; progress shows on the array line.")}
+			})
+		}
+		m.keys['r'] = func() {
+			t.confirm("Rebuild parity on "+name, []string{
+				"Rewrites all parity data for this array. It takes several hours and can't be stopped once started. Use it when a verify reports parity errors.",
+			}, func() {
+				t.act("Starting parity rebuild…", func() result {
+					if err := t.admin.RebuildParity(rc.Target, a.ID); err != nil {
+						return failed("Rebuild parity", err)
+					}
+					return result{notice: green("Parity rebuild started.")}
+				})
+			})
+		}
+	}
+	spares := rc.Spares()
+	switch {
+	case busy:
+	case a.Level == "0+1" || a.Level == "JBOD":
+		m.lines = append(m.lines, dim("Expand: RAID "+a.Level+" arrays can't be expanded."))
+	case a.Status != "online":
+		m.lines = append(m.lines, dim("Expand: only possible while the array is online (not degraded)."))
+	case len(spares) == 0:
+		m.lines = append(m.lines, dim("Expand: no spare drives on this controller. Insert a drive to add one."))
+	default:
+		m.lines = append(m.lines, fmt.Sprintf("%s  Expand array      add spare drives (bays %s); erases data on them", bold("e"), slotList(spares, i)))
+		m.keys['e'] = func() { t.expandMenu(i, rc, a, spares) }
+	}
+	t.menu = m
+}
+
+func (t *tui) expandMenu(i int, rc *Controller, a Array, spares []int64) {
+	name := fmt.Sprintf("%s array %d", sides[i], a.ID)
+	m := &menu{
+		title: "Expand " + name,
+		lines: []string{"How many spare drives to add? The controller picks which spares to use.", ""},
+		keys:  map[byte]func(){},
+	}
+	for n := 1; n <= len(spares); n++ {
+		n := n
+		k := byte('0' + n)
+		m.lines = append(m.lines, fmt.Sprintf("%s  Add %d drive%s", bold(string(k)), n, map[bool]string{true: "", false: "s"}[n == 1]))
+		m.keys[k] = func() {
+			t.confirm(fmt.Sprintf("Expand %s by %d", name, n), []string{
+				fmt.Sprintf("Adds %d spare drive(s) to %s. Data on the added drives is erased; the array's existing data is kept. Expansion runs in the background and takes hours. Afterward, check Disk Utility on the host for the added capacity.", n, name),
+			}, func() {
+				t.act("Starting expansion…", func() result {
+					if err := t.admin.ExpandArray(rc.Target, a.ID, n); err != nil {
+						return failed("Expand", err)
+					}
+					return result{notice: green("Expansion started; progress shows on the array line.")}
+				})
+			})
+		}
+	}
+	t.menu = m
+}
+
+// confirm asks the user to type yes before running fn.
+func (t *tui) confirm(title string, lines []string, fn func()) {
+	t.menu = &menu{title: title, lines: lines, confirm: "yes", onConfirm: fn}
 }
 
 // setPrefetch applies the same prefetch to both controllers.
@@ -339,14 +641,18 @@ func rawTerminal() (func(), error) {
 	return func() { stty(saved) }, nil
 }
 
-func termWidth() int {
-	var rows, cols int
+func termSize() (rows, cols int) {
 	if out, err := stty("size"); err == nil {
 		fmt.Sscan(out, &rows, &cols)
 	}
-	if cols <= 0 {
-		return 80
+	if rows <= 0 || cols <= 0 {
+		return 24, 80
 	}
+	return rows, cols
+}
+
+func termWidth() int {
+	_, cols := termSize()
 	return cols
 }
 

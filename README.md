@@ -4,7 +4,7 @@ Terminal dashboard for Apple's Xserve RAID, talking to the controllers over thei
 
 It shows, for both controllers: firmware, serial, ambient temperature, cache, write cache, prefetch, Fibre Channel link/speed/topology/WWPN and error counters, cache battery, blower, arrays (level, status, size, rebuild/verify progress), and every drive bay (model, firmware, size, remapped blocks, SMART). Plus power supplies, drive lock, identify light, and the event log.
 
-Management is limited to safe settings: identify light and read prefetch. Array creation/deletion and firmware updates are left to Apple's RAID Admin.
+With the management password it can also toggle the identify light, set read prefetch, and run array maintenance: verify or rebuild parity, expand an array with spare drives, and make an orphaned drive available. Creating or deleting arrays and firmware updates are left to Apple's RAID Admin.
 
 ## Setup
 
@@ -51,7 +51,11 @@ xraid [flags] <controller-ip>
 
 `-once`, `-json`, and `-events` exit non-zero if anything failed, so they work in scripts and monitoring.
 
-Keys: `q` quit, `r` refresh, `l` event log, `i` toggle identify light, `p` set read prefetch (a menu explains the 1, 8 and 128 stripe options; applies to both controllers).
+Keys: `h` or `?` help, `q` quit, `r` refresh, `l` event log, `i` toggle identify light, `p` set read prefetch (a menu explains the 1, 8 and 128 stripe options; applies to both controllers), `a` arrays and drives.
+
+The `a` menu lists each array and any orphaned drives. For an array it offers verify parity (read-only, stoppable), rebuild parity, and expand with spare drives. Anything that writes to drives asks you to type `yes` first.
+
+Hot spares need no setup: any clean drive outside an array is a spare, and with auto-rebuild on the controller rebuilds onto it when a member fails. To replace a failed drive, swap it; the new drive becomes a spare and the rebuild starts on its own. A drive that still has RAID data from another array shows as orphaned until you make it available.
 
 The dashboard shows a front-panel view of all 14 drive bays (green online, amber spare/rebuilding, red fault, grey empty), with the upper and lower controllers side by side on terminals 118+ columns wide and stacked otherwise.
 
