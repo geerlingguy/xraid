@@ -93,11 +93,21 @@ func render(s *Snapshot, addr string, termWidth int, notice string) string {
 	}
 
 	out = append(out, box("Xserve RAID", dim(s.Time.Format("15:04:05")), header(s, addr, full-4), full)...)
+	if s.Standby {
+		how := "Press o to power it on."
+		if !canManage {
+			how = "To power it on, restart xraid with -admin-password and press o, or press the power button on the back of the RAID."
+		}
+		out = append(out, box("Powered off", "", wrap("The RAID is in standby: its drives and arrays are offline, but the management port still answers. "+how, full-4), full)...)
+	}
 	out = append(out, frontPanel(s)...)
 
 	var panels [2][]string
 	for i, rc := range s.Controllers {
-		if rc != nil {
+		switch {
+		case s.Standby:
+			panels[i] = standbyLines(i)
+		case rc != nil:
 			panels[i] = controllerLines(rc, i)
 		}
 	}
@@ -109,8 +119,11 @@ func render(s *Snapshot, addr string, termWidth int, notice string) string {
 		panels[1] = append(panels[1], "")
 	}
 	for i, rc := range s.Controllers {
-		if rc != nil {
-			title := []string{"Upper controller", "Lower controller"}[i]
+		title := []string{"Upper controller", "Lower controller"}[i]
+		switch {
+		case s.Standby:
+			panels[i] = box(title, amber("standby"), panels[i], panelWidth)
+		case rc != nil:
 			panels[i] = box(title, status(rc.State), panels[i], panelWidth)
 		}
 	}
@@ -149,7 +162,7 @@ func header(s *Snapshot, addr string, inner int) []string {
 		dim("Firmware ") + orDash(s.Version),
 		dim("Serial ") + orDash(s.Serial),
 		dim("Uptime ") + uptime(s.Uptime),
-		dim("Power ") + status(s.PowerSupply[0]) + " " + status(s.PowerSupply[1]),
+		dim("Power ") + powerItem(s),
 		dim("Ambient ") + temp(s.AmbientC),
 		dim("Drive lock ") + status(s.KeyLock),
 		dim("Identify ") + identify,
@@ -215,6 +228,21 @@ func frontPanel(s *Snapshot) []string {
 	label := dim(pad("  Upper controller", 38) + "Lower controller")
 	legend := "  " + green("■") + " online   " + amber("■") + " spare/rebuilding/orphaned   " + red("■") + " fault   " + grey("■") + " empty"
 	return append(rows, label, legend)
+}
+
+// canManage is set when xraid has the admin password, for hints.
+var canManage bool
+
+// standbyLines is a dimmed placeholder panel for a powered-off RAID.
+func standbyLines(i int) []string {
+	kv := func(k string) string { return dim(fmt.Sprintf("%-9s -", k)) }
+	lines := []string{kv("Firmware"), kv("Ambient"), kv("Cache"), kv("Battery"), kv("FC link"), kv("WWPN"), kv("Spares"),
+		"", dim(fmt.Sprintf("%-9s offline", "Arrays")), "",
+		dim(fmt.Sprintf("%-4s%-16s%-10s%6s %6s  %s", "Bay", "Drive", "Firmware", "Size", "Remap", "Status"))}
+	for id := 1; id <= 7; id++ {
+		lines = append(lines, grey(fmt.Sprintf("%-4d-", id+i*7)))
+	}
+	return lines
 }
 
 func controllerLines(rc *Controller, i int) []string {
@@ -408,4 +436,11 @@ func trunc(s string, n int) string {
 		return string([]rune(s)[:n])
 	}
 	return s
+}
+
+func powerItem(s *Snapshot) string {
+	if s.Standby {
+		return amber("off (standby)")
+	}
+	return status(s.PowerSupply[0]) + " " + status(s.PowerSupply[1])
 }

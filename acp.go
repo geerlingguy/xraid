@@ -319,3 +319,29 @@ func (c *Client) ResetMonitor(target string) error {
 	_, err := c.perform(target, "/system/monitor-reset", nil)
 	return err
 }
+
+// Companion addresses the controller we're not connected to.
+const Companion = "companion"
+
+// PowerState reports whether the RAID is on (true) or in standby.
+func (c *Client) PowerState() (bool, error) {
+	out, err := c.command("/cgi-bin/acp-action", "", "power-state-get", nil)
+	if err != nil {
+		return true, err
+	}
+	return num(out, "power-state") != 0, nil
+}
+
+// SetPower shuts the RAID down to standby or powers it on, in the order RAID Admin uses.
+func (c *Client) SetPower(on bool) error {
+	action := map[bool]string{true: "on", false: "off"}[on]
+	if _, err := c.command("/cgi-bin/acp-action", Companion, "power", map[string]any{"action": action}); err != nil {
+		return err
+	}
+	if on {
+		// RAID Admin waits before powering on the primary controller.
+		time.Sleep(5 * time.Second)
+	}
+	_, err := c.command("/cgi-bin/acp-action", "", "power", map[string]any{"action": action})
+	return err
+}

@@ -15,7 +15,7 @@ How RAID Admin 1.5.1 talks to Xserve RAID controllers, worked out by reading the
 |---|---|
 | `ACP-User` | `guest` (monitoring) or `admin` (management) |
 | `ACP-Password` | Obfuscated password (see below) |
-| `Apple-Xsync` | `top` or `bottom` — which RAID controller handles the request. Omit to address the controller you're connected to. |
+| `Apple-Xsync` | `top` or `bottom` — which RAID controller handles the request; `companion` for the one you're not connected to. Omit to address the controller you're connected to. |
 | `Content-Encoding` | `acp-crypt` only if the body is obfuscated (RAID Admin's GUI doesn't do this; its CLI does by default) |
 
 **One management IP reaches both controllers.** The controllers sync with each other ("xsync"), so `Apple-Xsync: bottom` sent to the top controller's IP returns the bottom controller's data.
@@ -160,6 +160,8 @@ All `perform` methods unless noted.
 | Set clock | `rsp-action` `set-rtc` | `rtc` (date) |
 | Clear event log | `/system/clear-event-log` | — |
 | Clear error status / silence alarm | `/system/monitor-reset` | — (RAID Admin sends it to both controllers) |
+| Power state | `acp-action` `power-state-get` | — → `power-state`: `1` on, `0` standby |
+| Shut down / power on | `acp-action` `power` | `action`: `off`/`on`. RAID Admin sends it to `Apple-Xsync: companion` first, then with no `Apple-Xsync` (the connected controller); for power on it waits 5 seconds between the two |
 | Verify parity | `/raid/array/verify-check-data` | `array-id`, `flag`: `1` start, `2` stop |
 | Rebuild parity | `rsp-action` `recalculate-check-data` | `array-id`, `action: start` (can't be stopped) |
 | Expand array | `/raid/array/expand` | `array-id`, `count` (number of spare drives; the controller picks which) |
