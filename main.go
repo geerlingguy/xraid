@@ -68,13 +68,13 @@ func main() {
 		}
 		fmt.Println("Alarm cleared.")
 	case *jsonOut:
-		s := Poll(c)
+		s := Poll(c, nil)
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		enc.Encode(s)
 		exitFor(s)
 	case *once:
-		s := Poll(c)
+		s := Poll(c, nil)
 		fmt.Print(render(s, addr, termWidth(), ""))
 		exitFor(s)
 	case *events:
@@ -147,6 +147,7 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 	signal.Notify(winch, syscall.SIGWINCH)
 
 	results := make(chan *Snapshot)
+	events := &EventLogCache{}
 	polling, repoll := false, false
 	poll := func() {
 		if polling {
@@ -155,7 +156,7 @@ func runTUI(c, admin *Client, addr string, interval time.Duration) error {
 			return
 		}
 		polling = true
-		go func() { results <- Poll(c) }()
+		go func() { results <- Poll(c, events) }()
 	}
 
 	ui := &tui{admin: admin, mon: c}
@@ -471,10 +472,13 @@ func (t *tui) helpMenu() {
 		key("a", "arrays and drives: parity checks, expansion, orphaned drives"),
 		"",
 		bold("Drive bays"),
-		"  " + green("■") + " online  " + amber("■") + " spare/rebuilding/orphaned  " + red("■") + " offline/SMART  " + grey("■") + " empty",
+		"  " + green("■") + " online  " + amber("■") + " spare/rebuilding/orphaned  " + red("■") + " errors/offline/SMART  " + grey("■") + " empty",
 		"",
 		bold("Spares"),
 		"Any clean drive outside an array is a hot spare. With auto-rebuild on, the controller rebuilds onto it when an array member fails. To replace a failed drive, swap it; the new drive becomes a spare and the rebuild starts on its own. A drive with RAID data from another array shows as orphaned until you make it available (a menu).",
+		"",
+		bold("Drive errors"),
+		"A drive turns red with an error count when it has logged read errors, timeouts, or failures in the last 24 hours. Errors from before the drive was last inserted don't count. See the event log (l) for details.",
 		"",
 		bold("Remap"),
 		"Remapped block count reported by each drive. A count that keeps rising points to a failing drive.",

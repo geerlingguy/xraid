@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"time"
 )
 
@@ -71,12 +73,17 @@ type Slot struct {
 	Rebuild   bool
 	Smart     string
 	Orphan    bool
+	Errors    int // serious disk errors logged in the last day
 }
 
 func sectorsToGB(s int64) float64 { return float64(s) * 512 / 1e9 }
 
-// Poll gathers everything for one dashboard refresh.
-func Poll(c *Client) *Snapshot {
+// Poll gathers everything for one dashboard refresh. Pass the same EventLogCache
+// between polls to fetch only new log entries; nil fetches the whole log.
+func Poll(c *Client, ec *EventLogCache) *Snapshot {
+	if ec == nil {
+		ec = &EventLogCache{}
+	}
 	s := &Snapshot{Time: time.Now(), AmbientC: -1}
 	fail := func(what string, err error) {
 		if err != nil {
@@ -119,6 +126,10 @@ func Poll(c *Client) *Snapshot {
 
 	for i, target := range []string{Top, Bottom} {
 		s.Controllers[i] = pollController(c, target, fail)
+		if err := ec.update(c, target); err != nil {
+			fail(target+" event log", err)
+		}
+		ec.markErrors(s.Controllers[i], s.Time)
 	}
 	if s.Serial == "" && s.Controllers[0] != nil {
 		s.Serial = s.Controllers[0].Serial
@@ -327,4 +338,67 @@ func nativeSlot(id int64) int64 {
 		return 0
 	}
 	return id
+}
+
+// EventLogCache keeps controller log entries between polls.
+type EventLogCache struct {
+	events map[string][]Event // by controller target
+}
+
+func (ec *EventLogCache) update(c *Client, target string) error {
+	if ec.events == nil {
+		ec.events = map[string][]Event{}
+	}
+	old := ec.events[target]
+	var since time.Time
+	seen := map[string]bool{}
+	for _, e := range old {
+		since = e.Time
+		seen[e.key()] = true
+	}
+	evs, err := c.EventLogSince(target, since)
+	if err != nil {
+		return err
+	}
+	sort.SliceStable(evs, func(i, j int) bool { return evs[i].Time.Before(evs[j].Time) })
+	for _, e := range evs {
+		if !seen[e.key()] {
+			old = append(old, e)
+		}
+	}
+	// A week is plenty for the 24-hour error window.
+	cutoff := time.Now().Add(-7 * 24 * time.Hour)
+	for len(old) > 0 && old[0].Time.Before(cutoff) {
+		old = old[1:]
+	}
+	ec.events[target] = old
+	return nil
+}
+
+var diskEvent = regexp.MustCompile(`^Disk (\d+) (Reported An Error|Failed|SMART Failure|Temperature Problem|Inserted|Removed)`)
+
+// markErrors counts each drive's serious errors from the last day,
+// ignoring any from before the drive was last inserted.
+func (ec *EventLogCache) markErrors(rc *Controller, now time.Time) {
+	if rc == nil {
+		return
+	}
+	window := now.Add(-24 * time.Hour)
+	for _, e := range ec.events[rc.Target] {
+		m := diskEvent.FindStringSubmatch(e.Message)
+		if m == nil {
+			continue
+		}
+		id, _ := strconv.ParseInt(m[1], 10, 64)
+		sl := rc.Slots[nativeSlot(id)]
+		if nativeSlot(id) == 0 || sl == nil {
+			continue
+		}
+		switch {
+		case m[2] == "Inserted" || m[2] == "Removed":
+			sl.Errors = 0
+		case e.Time.After(window):
+			sl.Errors++
+		}
+	}
 }
