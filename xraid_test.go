@@ -62,3 +62,14 @@ func TestNativeSlot(t *testing.T) {
 		}
 	}
 }
+
+func TestWrap(t *testing.T) {
+	got := wrap("one two three four five", 9)
+	want := []string{"one two", "three", "four five"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("wrap = %q, want %q", got, want)
+	}
+	if got := wrap("\x1b[1mlong colored line\x1b[0m", 5); len(got) != 1 {
+		t.Errorf("colored line was wrapped: %q", got)
+	}
+}

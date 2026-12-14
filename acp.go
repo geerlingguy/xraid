@@ -272,3 +272,33 @@ func parseEvent(s, controller string) (Event, bool) {
 	fmt.Sscan(f[2], &pri)
 	return Event{t, seq, pri, controller, strings.TrimSpace(f[4])}, true
 }
+
+// Array operations (need the admin user). IDs are the controller's own (1-7).
+
+// VerifyArray starts or stops a read-only parity check.
+func (c *Client) VerifyArray(target string, array int64, start bool) error {
+	flag := 2
+	if start {
+		flag = 1
+	}
+	_, err := c.perform(target, "/raid/array/verify-check-data", map[string]any{"array-id": int(array), "flag": flag})
+	return err
+}
+
+// RebuildParity rewrites an array's parity data; it can't be stopped.
+func (c *Client) RebuildParity(target string, array int64) error {
+	_, err := c.command("/cgi-bin/rsp-action", target, "recalculate-check-data", map[string]any{"array-id": int(array), "action": "start"})
+	return err
+}
+
+// ExpandArray adds count of the controller's spare drives to an array.
+func (c *Client) ExpandArray(target string, array int64, count int) error {
+	_, err := c.perform(target, "/raid/array/expand", map[string]any{"array-id": int(array), "count": count})
+	return err
+}
+
+// MakeAvailable clears old RAID metadata from an orphaned drive so it can be a spare.
+func (c *Client) MakeAvailable(target string, drive int64) error {
+	_, err := c.perform(target, "/raid/delete-broken-raid-member", map[string]any{"drive-id": int(drive)})
+	return err
+}

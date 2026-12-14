@@ -155,7 +155,17 @@ All `perform` methods unless noted.
 | Service ID light | `acp-action` `led` | `name: service`, `state: on/off` |
 | Set clock | `rsp-action` `set-rtc` | `rtc` (date) |
 | Clear event log | `/system/clear-event-log` | — |
-| Create/delete/expand arrays | `/raid/array/create`, `delete-array`, `/raid/array/expand` | see jar |
+| Verify parity | `/raid/array/verify-check-data` | `array-id`, `flag`: `1` start, `2` stop |
+| Rebuild parity | `rsp-action` `recalculate-check-data` | `array-id`, `action: start` (can't be stopped) |
+| Expand array | `/raid/array/expand` | `array-id`, `count` (number of spare drives; the controller picks which) |
+| Make orphaned drive available | `/raid/delete-broken-raid-member` | `drive-id` |
+| Create/delete arrays | `/raid/array/create`, `delete-array` | see jar |
 | Firmware update | separate request type | not documented here |
 
-Array and firmware operations are destructive and left out on purpose.
+Array and drive IDs are each controller's own (1–7); send with `Apple-Xsync` for that controller.
+
+### Spares and orphans
+
+There's no "make spare" command. Any clean drive outside an array is a hot spare; page 0 `auto-rebuild-enabled` controls whether the controller rebuilds onto one when a member fails. A drive holding RAID metadata from another array is an orphan: page 32 lists it with a non-zero `reason`, and `delete-broken-raid-member` clears it. RAID Admin only reads page 32 when some installed drive isn't an array member.
+
+Array creation, deletion, and firmware updates aren't implemented in xraid.
