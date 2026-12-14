@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -26,6 +27,9 @@ func obfuscate(password string) string {
 	}
 	return base64.StdEncoding.EncodeToString(b)
 }
+
+// Dump, if set, receives every raw response for debugging.
+var Dump io.Writer
 
 // ACPError is a non-zero status returned by a controller.
 type ACPError struct {
@@ -94,7 +98,14 @@ func (c *Client) post(path, target string, body any) (map[string]any, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: HTTP %s", path, resp.Status)
 	}
-	v, err := decodePlist(resp.Body)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if Dump != nil {
+		fmt.Fprintf(Dump, "=== %s %s\n%s\n", path, target, raw)
+	}
+	v, err := decodePlist(bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("%s: bad plist: %w", path, err)
 	}

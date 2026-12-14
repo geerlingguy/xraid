@@ -109,6 +109,8 @@ Body: `{get-page: {page-id: N}}`. Response: `{get-page: {status, id, ...}}`.
 
 Slot IDs are 1–7 on each controller.
 
+Seen on real hardware (firmware 1.5.1): `cpu-temperature` reads `0`, and the system-level serial (`sySN`) is empty; RAID Admin shows each controller's ambient temperature and page 0 `serial-number` instead.
+
 ### Device properties (`diagnostic-action`, command `get-device-properties`)
 
 Body: `{get-device-properties: {name: <device>, id?: N}}`.
@@ -116,14 +118,14 @@ Body: `{get-device-properties: {name: <device>, id?: N}}`.
 | `name` | Response fields |
 |---|---|
 | `power-supply` (id 1/2) | `id`, `state`: `okay`/`predictive-failure`/`failed` |
-| `battery` | `present`, `charging`, `charge-percentage` |
+| `battery` | `present`, `charging`, `charge-percentage` (junk, e.g. `57452`, when the battery has failed; check the system-status `monitor.battery` flag) |
 | `blower` | `present`, `rpm` |
 | `keylock` | `state`: `locked`/`unlocked` |
 | `drive-id-N` | `handle-state`: `open`/`closed` |
 
 ### Temperatures
 
-`diagnostic-action`, `{get-temperature: {name: ambient}}` → `temperature` (°C). Other sensor names: `emu`, `controller`, `blower`, `battery-pack`, `drive-id-1`…`drive-id-7`.
+`diagnostic-action`, `{get-temperature: {name: ambient}}` → `temperature` (°C). Send per controller with `Apple-Xsync`; each reports its own sensor. Other sensor names: `emu`, `controller`, `blower`, `battery-pack`, `drive-id-1`…`drive-id-7`.
 
 ### Clock
 
